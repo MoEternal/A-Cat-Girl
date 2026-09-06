@@ -158,6 +158,7 @@ def main() -> int:
             background_color="#09090d",
             text_select=True,
         )
+        runtime.server.config.app.state.updater.shutdown = window.destroy
         webview.start(
             func=_set_window_caption_icon,
             args=(window, caption_icon_path, caption_icon_handles),

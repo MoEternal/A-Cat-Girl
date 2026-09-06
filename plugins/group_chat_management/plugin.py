@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 from copy import deepcopy
 from typing import Any
@@ -271,16 +272,22 @@ class GroupChatManagementPlugin:
         if _is_management_command(text, commands):
             return await self._handle_command(context, event, group_id, text, commands)
 
-        if bool(context.settings.get("require_mention", False)) and not bool(
-            event.metadata.get("mentioned_self", False)
-        ):
-            return PluginResult(consume=True, metadata={"discard_reason": "mention_required"})
-
         wake_prefix = str(context.settings.get("wake_prefix", "")).strip()
-        if wake_prefix:
-            candidate = event.text.lstrip()
-            if not candidate.startswith(wake_prefix):
+        candidate = event.text.lstrip()
+        has_wake_prefix = bool(wake_prefix) and candidate.startswith(wake_prefix)
+        mentioned = bool(event.metadata.get("mentioned_self", False))
+        if bool(context.settings.get("random_reply_enabled", False)):
+            if not (mentioned or has_wake_prefix):
+                probability = float(context.settings.get("random_reply_probability", 10))
+                if random.random() * 100 >= probability:
+                    return PluginResult(consume=True, metadata={"discard_reason": "random_reply_skipped"})
+        else:
+            if bool(context.settings.get("require_mention", False)) and not mentioned:
+                return PluginResult(consume=True, metadata={"discard_reason": "mention_required"})
+            if wake_prefix and not has_wake_prefix:
                 return PluginResult(consume=True, metadata={"discard_reason": "wake_prefix_required"})
+
+        if has_wake_prefix:
             text = candidate[len(wake_prefix) :].lstrip()
         else:
             text = event.text

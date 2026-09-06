@@ -1,12 +1,159 @@
 import { expect, test } from '@playwright/test'
 
+for (const width of [1440, 390]) {
+  test(`BaiBai Book attribution, order and cached settings at ${width}px`, async ({ page, request }, testInfo) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(String(error)))
+    await page.setViewportSize({ width, height: 900 })
+    await page.route('https://raw.githubusercontent.com/baibai-git/ST-BaiBai-Book/**', route =>
+      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ version: '1.2.7' }) }))
+    const plugins = await (await request.get('/api/plugins')).json()
+    const original = plugins.find((item: { id: string }) => item.id === 'baibai_book')
+    const enabled = await request.put('/api/plugins/baibai_book', { data: { enabled: true, settings: original.settings } })
+    expect(enabled.ok()).toBeTruthy()
+    try {
+      const settings = await request.post('/api/plugins/baibai_book/admin-actions/save-settings', { data: { payload: {
+        extension_settings: { baibai_book: { enabled: false, autoSummaryEnabled: false, vector: { enabled: false } } },
+      } } })
+      expect(settings.ok()).toBeTruthy()
+      await page.goto('/#/plugins')
+      await expect(page.locator('.plugin-list .plugin-row strong').filter({ hasText: '柏宝书' })).toBeVisible()
+      const names = await page.locator('.plugin-list .plugin-row strong').allTextContents()
+      expect(names.indexOf('柏宝书') + 1).toBe(names.indexOf('记忆系统（测试）'))
+      expect(names.at(-1)).toBe('群聊管理')
+      await page.locator('.plugin-list .plugin-row').filter({ hasText: '柏宝书' }).click()
+      await expect(page.locator('.plugin-meta-strip')).toContainText('baibai-git')
+      await expect(page.locator('.plugin-meta-strip')).toContainText('1.2.7')
+      await expect(page.locator('.plugin-heading p')).toContainText('https://github.com/baibai-git/ST-BaiBai-Book')
+      await expect(page.locator('body')).not.toContainText('私人版')
+      await expectNoHorizontalOverflow(page)
+      await page.screenshot({ path: testInfo.outputPath('plugins.png'), fullPage: true })
+      for (let visit = 0; visit < 2; visit++) {
+        if (visit) {
+          await page.reload()
+          await page.locator('.plugin-list .plugin-row').filter({ hasText: '柏宝书' }).click()
+        }
+        await page.getByRole('button', { name: '打开柏宝书', exact: true }).click()
+        await expect(page.locator('iframe[title="柏宝书"]')).toHaveAttribute('src', /\/baibai_book\/.*[?&]ver=1\.2\.7/)
+        const book = page.frameLocator('iframe[title="柏宝书"]')
+        await expect(book.getByRole('dialog', { name: '柏宝书' })).toBeVisible()
+        const settingsTab = book.getByRole('button', { name: '设置', exact: true })
+        if (await settingsTab.getAttribute('aria-current') !== 'page') await settingsTab.click()
+        await expect(page.locator('iframe[title="柏宝书"]')).toHaveClass(/visible/)
+        await expect(book.getByText('v1.2.7', { exact: true })).toBeVisible()
+      }
+      await page.screenshot({ path: testInfo.outputPath('settings-with-cache.png'), fullPage: true })
+      expect(errors).toEqual([])
+    } finally {
+      await request.put('/api/plugins/baibai_book', { data: { enabled: original.enabled, settings: original.settings } })
+    }
+  })
+}
+
 test.beforeEach(async ({ page }) => {
+  await page.route('**/api/updates', route => route.fulfill({ json: {
+    current_version: '1.2.0', latest_version: '1.1.0', available: false, can_update: false,
+    release_url: 'https://github.com/MoEternal/A-Cat-Girl/releases/latest', status: 'idle', progress: 0, error: '',
+  } }))
   await page.route('**/api/auth/status', async (route) => {
     await route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({ setup_required: false, authenticated: true, username: 'admin' }),
     })
   })
+})
+
+test('version update link is underlined and opens the release page for manual installs', async ({ page }, testInfo) => {
+  await page.goto('/')
+  await expect(page.locator('.app-version')).toHaveText('v1.2.0')
+  await expect(page.locator('.app-version .version-link')).toHaveCount(0)
+  await page.route('**/api/updates', route => route.fulfill({ json: {
+    current_version: '1.2.0', latest_version: '1.2.1', available: true, can_update: false,
+    release_url: 'https://github.com/MoEternal/A-Cat-Girl/releases/latest', status: 'idle', progress: 0, error: '',
+  } }))
+  await page.reload()
+  const link = page.getByRole('link', { name: 'v1.2.0（可更新）', exact: true })
+  await expect(link).toBeVisible()
+  await expect(link).toHaveCSS('text-decoration-line', 'underline')
+  await expect(link).toHaveAttribute('href', 'https://github.com/MoEternal/A-Cat-Girl/releases/latest')
+  await expect(link).toHaveAttribute('target', '_blank')
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath('manual-update.png'), fullPage: true })
+})
+
+test('one click update shows progress and a manual download when installation fails', async ({ page }, testInfo) => {
+  let starts = 0
+  let state = { current_version: '1.2.0', latest_version: '1.2.1', available: true, can_update: true,
+    release_url: 'https://github.com/MoEternal/A-Cat-Girl/releases/latest', status: 'idle', progress: 0, error: '' }
+  await page.route('**/api/updates', route => {
+    if (route.request().method() === 'POST') {
+      starts++
+      state = { ...state, status: 'downloading', progress: 27 }
+    }
+    return route.fulfill({ json: state })
+  })
+  await page.goto('/')
+  const button = page.getByRole('button', { name: 'v1.2.0（可更新）', exact: true })
+  await expect(button).toHaveCSS('text-decoration-line', 'underline')
+  await button.click()
+  await expect(page.locator('.app-version')).toHaveText('v1.2.0（下载 27%）')
+  await expect(button).toHaveCount(0)
+  expect(starts).toBe(1)
+  await page.screenshot({ path: testInfo.outputPath('downloading.png'), fullPage: true })
+  state = { ...state, status: 'error', error: '测试下载校验失败' }
+  const manual = page.getByRole('link', { name: '更新失败，GitHub 下载' })
+  await expect(manual).toBeVisible()
+  await expect(manual).toHaveAttribute('title', '测试下载校验失败')
+  await expect(button).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+})
+
+test('update waits through server restart and reloads the new frontend', async ({ page }) => {
+  let started = false
+  let polls = 0
+  let documents = 0
+  page.on('request', request => { if (request.resourceType() === 'document') documents++ })
+  await page.route('**/api/updates', route => {
+    if (route.request().method() === 'POST') started = true
+    else if (started && ++polls <= 1) return route.abort('connectionrefused')
+    const ready = polls > 1
+    return route.fulfill({ json: {
+      current_version: ready ? '1.2.1' : '1.2.0', latest_version: '1.2.1', available: !ready, can_update: true,
+      release_url: 'https://github.com/MoEternal/A-Cat-Girl/releases/latest',
+      status: ready ? 'success' : started ? 'restarting' : 'idle', progress: started ? 100 : 0, error: '',
+    } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'v1.2.0（可更新）', exact: true }).click()
+  await expect(page.locator('.app-version')).toHaveText('v1.2.0（更新中…）')
+  await expect(page.locator('.app-version')).toHaveText('v1.2.1', { timeout: 10000 })
+  expect(documents).toBe(2)
+  await expect(page.locator('.app-version .version-link')).toHaveCount(0)
+})
+
+test('failed update checks leave the current version and management page usable', async ({ page }) => {
+  await page.route('**/api/updates', route => route.abort('connectionrefused'))
+  await page.goto('/')
+  await expect(page.locator('.app-version')).toHaveText('v1.2.0')
+  await expect(page.locator('.main-nav')).toBeVisible()
+  await expect(page.locator('.app-version .version-link')).toHaveCount(0)
+})
+
+test('a rejected update keeps the manual download link after polling', async ({ page }) => {
+  await page.route('**/api/updates', route => route.request().method() === 'POST'
+    ? route.fulfill({ status: 400, json: { detail: '无法连接 GitHub，请手动下载' } })
+    : route.fulfill({ json: {
+      current_version: '1.2.0', latest_version: '1.2.1', available: true, can_update: true,
+      release_url: 'https://github.com/MoEternal/A-Cat-Girl/releases/latest', status: 'idle', progress: 0, error: '',
+    } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'v1.2.0（可更新）', exact: true }).click()
+  const manual = page.getByRole('link', { name: '更新失败，GitHub 下载' })
+  await expect(manual).toBeVisible()
+  const poll = await page.waitForResponse(response => response.url().endsWith('/api/updates') && response.request().method() === 'GET')
+  await poll.finished()
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  await expect(manual).toBeVisible()
 })
 
 async function expectNoHorizontalOverflow(page: import('@playwright/test').Page) {
@@ -444,6 +591,20 @@ test('desktop management pages render and remain usable', async ({ page, request
   await page.getByRole('button', { name: /群聊管理/ }).click()
   await expect(page.getByRole('textbox', { name: /^AI 唤醒词/ })).toHaveValue('')
   await expect(page.getByRole('checkbox', { name: /^@AI 后回复/ })).not.toBeChecked()
+  const randomReply = page.getByRole('checkbox', { name: /^随机回复/ })
+  const randomProbability = page.getByRole('spinbutton', { name: /^随机回复概率/ })
+  await expect(randomReply).not.toBeChecked()
+  await expect(randomProbability).toHaveValue('10')
+  await expect(randomProbability).toHaveAttribute('min', '0')
+  await expect(randomProbability).toHaveAttribute('max', '100')
+  await page.locator('label').filter({ has: randomReply }).click()
+  await randomProbability.fill('12.5')
+  await page.getByRole('button', { name: '保存设置', exact: true }).click()
+  await expect(page.getByText('插件设置已保存并重新载入')).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: /群聊管理/ }).click()
+  await expect(randomReply).toBeChecked()
+  await expect(randomProbability).toHaveValue('12.5')
   const replacementSymbol = page.getByRole('textbox', { name: /^屏蔽词替换符号/ })
   await expect(replacementSymbol).toHaveValue('*')
   await expect(replacementSymbol).toHaveAttribute('maxlength', '1')
@@ -710,6 +871,8 @@ test('mobile plugin manager keeps settings and navigation usable', async ({ page
   await page.getByRole('button', { name: /群聊管理/ }).click()
   await expect(page.getByRole('textbox', { name: /^AI 唤醒词/ })).toBeVisible()
   await expect(page.getByRole('checkbox', { name: /^@AI 后回复/ })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: /^随机回复/ })).toBeVisible()
+  await expect(page.getByRole('spinbutton', { name: /^随机回复概率/ })).toBeVisible()
   await expect(page.getByRole('textbox', { name: /^屏蔽词替换符号/ })).toBeVisible()
   await expect(page.getByRole('textbox', { name: /^添加屏蔽词命令/ })).toBeVisible()
   await expect(page.getByRole('textbox', { name: /^移除屏蔽词命令/ })).toBeVisible()

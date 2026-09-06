@@ -1,0 +1,36 @@
+{
+  "id": "baibai_book",
+  "name": "柏宝书",
+  "version": "1.2.7",
+  "description": "支持自动摘要、分层整理与记忆召回的角色记忆插件。原项目：https://github.com/baibai-git/ST-BaiBai-Book",
+  "entrypoint": "plugin.py",
+  "admin_ui": "ui/index.html",
+  "author": "baibai-git",
+  "hide_metadata": false,
+  "min_app_version": "1.2.0",
+  "default_enabled": false,
+  "permissions": [
+    "model.generate.selected_provider",
+    "message.history.read",
+    "prompt.inject",
+    "state.persist",
+    "network.http",
+    "message.send.text"
+  ],
+  "hooks": [
+    "on_startup",
+    "on_user_message",
+    "before_prompt_compile",
+    "after_model_response"
+  ],
+  "initial_state": {
+    "bridge_schema_version": 1,
+    "extension_settings": {},
+    "vectors": {},
+    "updated_at": ""
+  },
+  "settings_schema": {
+    "type": "object",
+    "properties": {}
+  }
+}

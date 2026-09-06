@@ -78,6 +78,17 @@ const selectedAdminUrl = computed(() => selected.value?.admin_ui
   ? `/api/plugins/${encodeURIComponent(selected.value.id)}/assets/${selected.value.admin_ui.split('/').map(encodeURIComponent).join('/')}`
   : '')
 const settingEntries = computed(() => Object.entries(selected.value?.settings_schema.properties ?? {}))
+const settingGroups = computed(() => {
+  const entries = settingEntries.value
+  if (selected.value?.id !== 'group_chat_management') {
+    return [{ id: 'settings', title: '插件设置', eyebrow: 'SETTINGS', entries }]
+  }
+  return [
+    { id: 'wake', title: 'AI 唤醒', eyebrow: 'AI WAKE', keys: ['wake_prefix', 'require_mention'] },
+    { id: 'random', title: '随机回复', eyebrow: 'RANDOM REPLY', keys: ['random_reply_enabled', 'random_reply_probability'] },
+    { id: 'censor', title: '屏蔽词', eyebrow: 'WORD LISTS', keys: ['censor_replacement', 'add_command', 'remove_command', 'list_command', 'clear_command'] },
+  ].map(group => ({ ...group, entries: entries.filter(([key]) => group.keys.includes(key)) }))
+})
 const regexRules = computed(() => {
   if (regexScope.value === 'global') return regexState.value.global_rules
   if (!selectedRegexCharacterId.value) return []
@@ -356,8 +367,14 @@ async function loadSearchModels() {
 }
 
 function openAdminPage() {
-  if (!selectedAdminUrl.value) return
-  window.open(selectedAdminUrl.value, '_blank', 'noopener,noreferrer')
+  if (!selectedAdminUrl.value || !selected.value) return
+  if (selected.value.id === 'baibai_book') {
+    window.dispatchEvent(new CustomEvent('catgirl:open-baibai', {
+      detail: { url: `${selectedAdminUrl.value}?embedded=1&ver=${encodeURIComponent(selected.value.version)}` },
+    }))
+  } else {
+    window.open(selectedAdminUrl.value, '_blank', 'noopener,noreferrer')
+  }
 }
 
 async function openStickerFolder() {
@@ -868,7 +885,7 @@ onMounted(load)
             <p>{{ selected.description || '此插件没有提供说明。' }}</p>
           </div>
           <div class="action-row">
-            <button v-if="selectedAdminUrl" class="button secondary" type="button" :disabled="!selected.enabled" @click="openAdminPage"><ExternalLink :size="16" />打开管理页</button>
+            <button v-if="selectedAdminUrl" class="button secondary" type="button" :disabled="!selected.enabled" @click="openAdminPage"><ExternalLink :size="16" />{{ selected.id === 'baibai_book' ? '打开柏宝书' : '打开管理页' }}</button>
             <button v-if="selected.id === 'sticker_reply'" class="button secondary" type="button" :disabled="!selected.enabled || saving" @click="openStickerFolder"><FolderOpen :size="16" />打开表情文件夹</button>
             <button class="button secondary" type="button" :disabled="saving" @click="reloadPlugin"><RotateCw :size="16" />重载</button>
             <button v-if="selected.id !== 'regex_filter'" :class="['button', selected.enabled ? 'secondary' : 'primary']" type="button" :disabled="saving" @click="toggleEnabled">
@@ -957,49 +974,6 @@ onMounted(load)
             </article>
           </div>
           <div v-else class="plugin-empty-settings"><PackageOpen :size="22" /><span>{{ regexScope === 'global' ? '尚未添加全局正则' : '该角色卡尚未添加正则' }}</span></div>
-        </section>
-
-        <section v-if="selected.id === 'group_chat_management'" class="plugin-section group-chat-editor-section">
-          <div class="plugin-section-heading group-chat-editor-heading">
-            <div><span class="eyebrow">WORD LISTS</span><h3>屏蔽词</h3></div>
-            <div class="group-chat-editor-actions">
-              <button class="button secondary" type="button" :disabled="groupChatLoading" @click="loadGroupChatEditor"><RotateCw :size="15" />刷新</button>
-              <button class="button primary" type="button" :disabled="saving || groupChatLoading" @click="saveGroupChatState"><Save :size="15" />保存</button>
-            </div>
-          </div>
-
-          <div v-if="groupChatError" class="notice error-notice"><CircleAlert :size="18" />{{ groupChatError }}</div>
-
-          <div class="group-chat-toolbar">
-            <div class="regex-scope-tabs" role="tablist" aria-label="屏蔽词范围">
-              <button type="button" role="tab" :aria-selected="groupChatScope === 'global'" :class="{ active: groupChatScope === 'global' }" @click="groupChatScope = 'global'">全局屏蔽词</button>
-              <button type="button" role="tab" :aria-selected="groupChatScope === 'group'" :class="{ active: groupChatScope === 'group' }" @click="groupChatScope = 'group'">分群屏蔽词</button>
-            </div>
-            <label v-if="groupChatScope === 'group'" class="group-chat-group-select">
-              <span>群聊</span>
-              <select v-model="selectedGroupChatGroupId" :disabled="!groupChatOptions.length">
-                <option v-if="!groupChatOptions.length" value="">暂无群聊</option>
-                <option v-for="group in groupChatOptions" :key="group.id" :value="group.id">{{ group.label }}</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="group-chat-add-row">
-            <label class="field">
-              <span>屏蔽词</span>
-              <input v-model="groupChatWordDraft" type="text" maxlength="120" aria-label="屏蔽词" @keydown.enter.prevent="addGroupChatWord" />
-            </label>
-            <button class="button secondary" type="button" :disabled="groupChatLoading || !groupChatWordDraft.trim() || (groupChatScope === 'group' && !selectedGroupChatGroupId)" @click="addGroupChatWord"><Plus :size="15" />添加</button>
-          </div>
-
-          <div v-if="groupChatLoading" class="group-chat-editor-loading">正在加载…</div>
-          <div v-else-if="groupChatWords.length" class="group-chat-word-list">
-            <div v-for="(word, index) in groupChatWords" :key="`${word}-${index}`" class="group-chat-word-item">
-              <span>{{ word }}</span>
-              <button class="icon-button danger" type="button" title="移除屏蔽词" @click="removeGroupChatWord(index)"><Trash2 :size="16" /></button>
-            </div>
-          </div>
-          <div v-else class="plugin-empty-settings"><PackageOpen :size="22" /><span>{{ groupChatScope === 'global' ? '暂无全局屏蔽词' : '本群暂无屏蔽词' }}</span></div>
         </section>
 
         <section v-if="selected.id === 'memory_system'" class="plugin-section memory-dashboard-section">
@@ -1150,14 +1124,18 @@ onMounted(load)
           </template>
         </section>
 
-        <section v-if="selected.id !== 'regex_filter'" class="plugin-section">
-          <div class="plugin-section-heading">
-            <div><span class="eyebrow">SETTINGS</span><h3>插件设置</h3></div>
-            <button v-if="settingEntries.length" class="button primary" type="button" :disabled="saving" @click="saveSettings"><Save :size="16" />保存设置</button>
+        <section v-for="(group, index) in settingGroups" v-if="selected.id !== 'regex_filter'" :key="group.id" class="plugin-section" :class="{ 'group-chat-editor-section': group.id === 'censor' }" :aria-label="group.title">
+          <div class="plugin-section-heading" :class="{ 'group-chat-editor-heading': group.id === 'censor' }">
+            <div><span class="eyebrow">{{ group.eyebrow }}</span><h3>{{ group.title }}</h3></div>
+            <div v-if="group.id === 'censor'" class="group-chat-editor-actions">
+              <button class="button secondary" type="button" :disabled="groupChatLoading" @click="loadGroupChatEditor"><RotateCw :size="15" />刷新</button>
+              <button class="button primary" type="button" :disabled="saving || groupChatLoading" @click="saveGroupChatState"><Save :size="15" />保存</button>
+            </div>
+            <button v-if="index === 0 && settingEntries.length" class="button primary" type="button" :disabled="saving" @click="saveSettings"><Save :size="16" />保存设置</button>
           </div>
 
-          <div v-if="settingEntries.length" class="plugin-settings-grid">
-            <template v-for="([key, definition]) in settingEntries" :key="key">
+          <div v-if="group.entries.length" class="plugin-settings-grid">
+            <template v-for="([key, definition]) in group.entries" :key="key">
               <label v-if="definition.type === 'boolean'" class="setting-toggle plugin-setting-toggle" :title="settingHelp(key, definition)">
                 <input v-model="form[key]" type="checkbox" />
                 <span class="check-control"><Check :size="13" /></span>
@@ -1222,6 +1200,41 @@ onMounted(load)
             </template>
           </div>
           <div v-else class="plugin-empty-settings"><PackageOpen :size="22" /><span>此插件没有可配置项</span></div>
+
+          <template v-if="group.id === 'censor'">
+            <div v-if="groupChatError" class="notice error-notice"><CircleAlert :size="18" />{{ groupChatError }}</div>
+
+            <div class="group-chat-toolbar">
+              <div class="regex-scope-tabs" role="tablist" aria-label="屏蔽词范围">
+                <button type="button" role="tab" :aria-selected="groupChatScope === 'global'" :class="{ active: groupChatScope === 'global' }" @click="groupChatScope = 'global'">全局屏蔽词</button>
+                <button type="button" role="tab" :aria-selected="groupChatScope === 'group'" :class="{ active: groupChatScope === 'group' }" @click="groupChatScope = 'group'">分群屏蔽词</button>
+              </div>
+              <label v-if="groupChatScope === 'group'" class="group-chat-group-select">
+                <span>群聊</span>
+                <select v-model="selectedGroupChatGroupId" :disabled="!groupChatOptions.length">
+                  <option v-if="!groupChatOptions.length" value="">暂无群聊</option>
+                  <option v-for="group in groupChatOptions" :key="group.id" :value="group.id">{{ group.label }}</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="group-chat-add-row">
+              <label class="field">
+                <span>屏蔽词</span>
+                <input v-model="groupChatWordDraft" type="text" maxlength="120" aria-label="屏蔽词" @keydown.enter.prevent="addGroupChatWord" />
+              </label>
+              <button class="button secondary" type="button" :disabled="groupChatLoading || !groupChatWordDraft.trim() || (groupChatScope === 'group' && !selectedGroupChatGroupId)" @click="addGroupChatWord"><Plus :size="15" />添加</button>
+            </div>
+
+            <div v-if="groupChatLoading" class="group-chat-editor-loading">正在加载…</div>
+            <div v-else-if="groupChatWords.length" class="group-chat-word-list">
+              <div v-for="(word, index) in groupChatWords" :key="`${word}-${index}`" class="group-chat-word-item">
+                <span>{{ word }}</span>
+                <button class="icon-button danger" type="button" title="移除屏蔽词" @click="removeGroupChatWord(index)"><Trash2 :size="16" /></button>
+              </div>
+            </div>
+            <div v-else class="plugin-empty-settings"><PackageOpen :size="22" /><span>{{ groupChatScope === 'global' ? '暂无全局屏蔽词' : '本群暂无屏蔽词' }}</span></div>
+          </template>
         </section>
 
         <section class="plugin-section permissions-section">

@@ -16,7 +16,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from catgirl.main import create_app
-from catgirl.database import PluginInstallation
+from catgirl.database import Conversation, ConversationTurn, PluginConversationState, PluginInstallation, RuntimeAction
 from catgirl.media import MediaValidationError
 from catgirl.plugins import PluginEvent
 from catgirl.plugins.context import PluginContext
@@ -433,27 +433,25 @@ def test_builtin_plugin_upgrade_migrates_old_defaults_without_losing_custom_stat
         settings = manager.get_settings("proactive_reply")
         assert settings["min_minutes"] == 37
         assert settings["first_prompt"] == (
-            "{{user}}已经有一段时间没有说话。请自然地主动开启话题，可以表达好奇、关心或分享此刻想说的事。"
+            "{{user}}已经有一段时间没有说话。请自然地主动开启话题，可以表达好奇、关心或分享此刻想说的事，不要提及这条系统提示。"
         )
         assert settings["second_prompt"] == (
-            "{{user}}在你主动联系后仍没有回复。请更明显地表达不满、担心或带有人设特点的抱怨示。"
+            "{{user}}在你主动联系后仍没有回复。请更明显地表达不满、担心或带有人设特点的抱怨，但不要提及这条系统提示。"
         )
         assert manager.get_settings("segmented_reply")["prompt"] == (
-            manager.records["segmented_reply"].manifest.default_settings()["prompt"]
+            "模拟真人聊天，在自然需要连续发送多条消息时使用 ||| 分隔回复（代替换行符）。"
         )
         assert manager.get_settings("time_awareness")["prompt"] == (
             "<Time_Awareness>\n自定义时间规则。\n</Time_Awareness>"
         )
         search_settings = manager.get_settings("web_search")
-        assert search_settings["timeout_seconds"] == 60
-        assert search_settings["search_model_prompt"] == (
-            manager.records["web_search"].manifest.default_settings()["search_model_prompt"]
-        )
+        assert search_settings["timeout_seconds"] == 15
+        assert search_settings["search_model_prompt"].startswith("<Search_Model>\n# 网络检索")
         assert manager.get_settings("good_night")["wake_greeting_prompt"] == (
-            "你刚刚睡醒。请根据自身人设自然地向{{user}}问候。"
+            "你刚刚睡醒。请按照当前人设自然地向用户问候，不要提及这条系统提示。"
         )
         assert manager.get_settings("good_night")["pending_reply_prompt"] == (
-            "以下是{{user}}在你休息期间发来的消息。结合时间顺序统一回复。"
+            "以下是用户在你休息期间发来的消息。请结合时间顺序统一回复，不要声称自己实时看到了这些消息。"
         )
         state = manager.get_state("regex_filter")
         assert [item["id"] for item in state["global_rules"]] == [
@@ -463,7 +461,7 @@ def test_builtin_plugin_upgrade_migrates_old_defaults_without_losing_custom_stat
         assert state["character_rules"] == {"character-1": []}
         sticker_settings = manager.get_settings("sticker_reply")
         assert sticker_settings["positive_categories"] == (
-            "happy,like,confused,proud,thinking,neutral,cute,smug,wink,tease,cool"
+            "happy,like,shy,meow,color,fool,see,surprised,morning"
         )
         assert sticker_settings["max_asset_mb"] == 1.5
         assert "max_asset_bytes" not in sticker_settings
@@ -522,9 +520,9 @@ def test_builtin_defaults_and_plugin_order_are_persisted(tmp_path: Path) -> None
         assert versions["segmented_reply"] == "1.0.0"
         assert versions["reply_merge"] == "1.0.0"
         assert [item["id"] for item in plugins] == [
-            "group_chat_management",
             "regex_filter",
             "recall",
+            "baibai_book",
             "memory_system",
             "reply_merge",
             "segmented_reply",
@@ -533,6 +531,7 @@ def test_builtin_defaults_and_plugin_order_are_persisted(tmp_path: Path) -> None
             "time_awareness",
             "good_night",
             "web_search",
+            "group_chat_management",
         ]
         reply_merge = next(item for item in plugins if item["id"] == "reply_merge")
         batch_delay = reply_merge["settings_schema"]["properties"]["message_batch_delay"]
@@ -602,25 +601,137 @@ def test_builtin_defaults_and_plugin_order_are_persisted(tmp_path: Path) -> None
         assert invalid.status_code == 400
 
 
-def test_builtin_discovery_preserves_existing_enabled_choices(tmp_path: Path) -> None:
+@pytest.mark.parametrize("profile_version", ["", "20260727-v1", "20260728-v1"])
+@pytest.mark.parametrize("missing_new_plugins", [False, True])
+def test_builtin_discovery_preserves_existing_enabled_choices(
+    tmp_path: Path, profile_version: str, missing_new_plugins: bool,
+) -> None:
     with make_client(tmp_path) as client:
         manager = client.app.state.plugin_manager
+        plugins = client.get("/api/plugins").json()
+        missing_ids = {"baibai_book", "group_chat_management"} if missing_new_plugins else set()
+        existing_ids = [item["id"] for item in reversed(plugins) if item["id"] not in missing_ids]
+        saved_enabled = {item["id"]: not item["enabled"] for item in plugins if item["id"] in existing_ids}
+        saved_settings = {}
         with client.app.state.database.session_factory() as session:
-            session.get(PluginInstallation, "memory_system").enabled = True
+            for plugin_id in missing_ids:
+                session.delete(session.get(PluginInstallation, plugin_id))
+            for position, plugin_id in enumerate(existing_ids, 1):
+                row = session.get(PluginInstallation, plugin_id)
+                row.enabled = saved_enabled[plugin_id]
+                row.position = position
+                row.default_profile_version = profile_version
+                saved_settings[plugin_id] = dict(row.settings)
+            session.commit()
+
+        for _ in range(2):
+            manager.discover()
+            plugins = client.get("/api/plugins").json()
+            assert [item["id"] for item in plugins if item["id"] in existing_ids] == existing_ids
+            assert {item["id"]: item["enabled"] for item in plugins if item["id"] in existing_ids} == saved_enabled
+            assert {plugin_id: manager.get_settings(plugin_id) for plugin_id in existing_ids} == saved_settings
+            if missing_new_plugins:
+                plugin_ids = [item["id"] for item in plugins]
+                assert plugin_ids.index("baibai_book") + 1 == plugin_ids.index("memory_system")
+                assert plugin_ids[-1] == "group_chat_management"
+                assert all(not item["enabled"] for item in plugins if item["id"] in missing_ids)
+
+
+def test_baibai_release_metadata_and_default_order(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        plugins = client.get("/api/plugins").json()
+        plugin_ids = [item["id"] for item in plugins]
+        book = next(item for item in plugins if item["id"] == "baibai_book")
+        assert plugin_ids.index("baibai_book") + 1 == plugin_ids.index("memory_system")
+        assert book["name"] == "柏宝书"
+        assert book["version"] == "1.2.7"
+        assert book["author"] == "baibai-git"
+        assert "https://github.com/baibai-git/ST-BaiBai-Book" in book["description"]
+        assert not book["hide_metadata"]
+        assert book["built_in"] and not book["enabled"]
+
+
+def test_baibai_upgrade_preserves_settings_memories_and_custom_order(tmp_path: Path) -> None:
+    legacy_id = "baibai_book_private"
+    state = {
+        "bridge_schema_version": 1,
+        "extension_settings": {"baibai_book": {"keepRecent": 8}},
+        "vectors": {"fixture": [1, 2, 3]},
+        "updated_at": "2026-09-01T00:00:00Z",
+    }
+    memory = tmp_path / "data" / "plugin_memory" / legacy_id / "memory_records" / "memories" / "retained.json"
+    memory.parent.mkdir(parents=True)
+    memory.write_bytes(b'{"state":{"memory":{"fixture":"retained"}}}')
+    legacy_plugin = tmp_path / "data" / "plugins" / legacy_id
+    legacy_plugin.mkdir(parents=True)
+    (legacy_plugin / "plugin.json").write_text(json.dumps({
+        "id": legacy_id, "name": "柏宝书", "version": "1.2.7",
+        "entrypoint": "plugin.py", "permissions": [], "hooks": [],
+    }), encoding="utf-8")
+    (legacy_plugin / "plugin.py").write_text("plugin = object()\n", encoding="utf-8")
+    archive = legacy_plugin / "memory_records" / "import_archive" / "fixture.json"
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(b'{"retained":"import"}')
+    upload = legacy_plugin / "ui" / "uploads" / "orb_fixture.png"
+    upload.parent.mkdir(parents=True)
+    upload.write_bytes(b"retained uploaded image")
+
+    with make_client(tmp_path) as client:
+        manager = client.app.state.plugin_manager
+        original_ids = [item["id"] for item in client.get("/api/plugins").json()
+                        if item["id"] not in {"baibai_book", legacy_id}]
+        custom_ids = list(reversed(original_ids))
+        with client.app.state.database.session_factory() as session:
+            current = session.get(PluginInstallation, "baibai_book")
+            if current is not None:
+                session.delete(current)
+            legacy = session.get(PluginInstallation, legacy_id)
+            if legacy is None:
+                legacy = PluginInstallation(plugin_id=legacy_id)
+                session.add(legacy)
+            legacy.enabled = True
+            legacy.state = state
+            legacy.settings = {"retained_setting": 42}
+            legacy.position = 1
+            for position, plugin_id in enumerate(custom_ids, 2):
+                session.get(PluginInstallation, plugin_id).position = position
             session.get(PluginInstallation, "recall").enabled = False
-            session.get(PluginInstallation, "group_chat_management").enabled = True
+            session.get(PluginInstallation, "group_chat_management").default_profile_version = ""
+            session.add(Conversation(id="upgrade-chat", external_id="test:upgrade", title="Upgrade fixture"))
+            session.flush()
+            session.add(PluginConversationState(plugin_id=legacy_id, conversation_id="upgrade-chat", state={"retained": 7}))
+            session.add(ConversationTurn(id="upgrade-turn", conversation_id="upgrade-chat", route_id="test:upgrade",
+                                         trigger_message_id="fixture", plugin_state_snapshot=[{"plugin_id": legacy_id, "state": {"retained": 7}}]))
+            session.add(RuntimeAction(id="upgrade-action", plugin_id=legacy_id, kind="send_text"))
             session.commit()
 
         manager.discover()
-
-        enabled = {
-            item["id"]
-            for item in client.get("/api/plugins").json()
-            if item["enabled"]
-        }
-        assert "memory_system" in enabled
-        assert "recall" not in enabled
-        assert "group_chat_management" in enabled
+        plugins = client.get("/api/plugins").json()
+        plugin_ids = [item["id"] for item in plugins]
+        assert legacy_id not in plugin_ids
+        assert plugin_ids == ["baibai_book", *custom_ids]
+        book = next(item for item in plugins if item["id"] == "baibai_book")
+        assert book["enabled"] and book["built_in"]
+        assert book["settings"] == {"retained_setting": 42}
+        assert manager.get_state("baibai_book") == state
+        assert not next(item for item in plugins if item["id"] == "recall")["enabled"]
+        migrated_memory = tmp_path / "data" / "plugin_memory" / "baibai_book" / "memory_records" / "memories" / "retained.json"
+        assert migrated_memory.read_bytes() == b'{"state":{"memory":{"fixture":"retained"}}}'
+        assert not memory.exists()
+        assert archive.read_bytes() == b'{"retained":"import"}'
+        image = client.get(f"/api/plugins/{legacy_id}/assets/ui/uploads/{upload.name}")
+        assert image.status_code == 200
+        assert image.content == upload.read_bytes()
+        assert client.get(f"/api/plugins/{legacy_id}/assets/memory_records/import_archive/fixture.json").status_code == 404
+        with client.app.state.database.session_factory() as session:
+            assert session.get(PluginInstallation, legacy_id) is None
+            assert session.get(PluginConversationState, ("baibai_book", "upgrade-chat")).state == {"retained": 7}
+            assert session.get(ConversationTurn, "upgrade-turn").plugin_state_snapshot == [{"plugin_id": "baibai_book", "state": {"retained": 7}}]
+            assert session.get(RuntimeAction, "upgrade-action").plugin_id == "baibai_book"
+        reordered = list(reversed(plugin_ids))
+        manager.reorder(reordered)
+        manager.discover()
+        assert [item["id"] for item in client.get("/api/plugins").json()] == reordered
 
 
 def test_group_chat_management_commands_and_censor_are_scoped_per_group(tmp_path: Path) -> None:
@@ -821,6 +932,61 @@ def test_group_chat_management_commands_and_censor_are_scoped_per_group(tmp_path
         assert cleared.actions[0].payload["text"] == "已清空本群全部屏蔽词。"
         assert context.state["groups"] == {}
         assert context.state["global_words"] == ["全局内容"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "probability", "require_mention", "prefix", "text", "mentioned", "roll", "consumed"),
+    [
+        (False, 100, True, "/", "hello", False, 0, True),
+        (False, 0, False, "", "hello", False, 0.9, False),
+        (True, 0, False, "", "hello", False, 0, True),
+        (True, 100, True, "/", "hello", False, 0.999999, False),
+        (True, 12.5, False, "", "hello", False, 0.124999, False),
+        (True, 12.5, False, "", "hello", False, 0.125, True),
+        (True, 0, True, "/", "hello", True, 0.9, False),
+        (True, 0, True, "/", "/hello", False, 0.9, False),
+        (True, 0, False, "", "@bot hello", False, 0, True),
+    ],
+)
+def test_group_chat_random_reply_triggers(
+    tmp_path: Path, monkeypatch, enabled, probability, require_mention, prefix,
+    text, mentioned, roll, consumed,
+) -> None:
+    with make_client(tmp_path) as client:
+        response = client.put(
+            "/api/plugins/group_chat_management",
+            json={"enabled": True, "settings": {
+                "random_reply_enabled": enabled,
+                "random_reply_probability": probability,
+                "require_mention": require_mention,
+                "wake_prefix": prefix,
+            }},
+        )
+        assert response.status_code == 200, response.text
+        manager = client.app.state.plugin_manager
+        record = manager.records["group_chat_management"]
+        context = PluginContext(manager, "group_chat_management", record.path)
+        module = sys.modules[record.instance.__class__.__module__]
+        monkeypatch.setattr(module.random, "random", lambda: roll)
+        event = PluginEvent(
+            name="before_qq_message", conversation_id="qq:90001:group:7788", text=text,
+            metadata={"message_type": "group", "mentioned_self": mentioned},
+        )
+        result = client.portal.call(record.instance.before_qq_message, context, event)
+        assert result.consume is consumed
+        if not consumed:
+            assert result.metadata["inbound_text"] == "hello"
+
+
+@pytest.mark.parametrize("probability", [-0.1, 100.1, "10", True])
+def test_group_chat_random_reply_rejects_invalid_probability(tmp_path: Path, probability) -> None:
+    with make_client(tmp_path) as client:
+        response = client.put(
+            "/api/plugins/group_chat_management",
+            json={"settings": {"random_reply_probability": probability}},
+        )
+        assert response.status_code == 400
+        assert "未知设置项" not in response.json()["detail"]
 
 
 def test_proactive_reply_state_machine_and_sleep_pause(tmp_path: Path) -> None:

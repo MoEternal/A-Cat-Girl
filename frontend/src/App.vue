@@ -1,10 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { Blocks, BookOpen, Bot, Contact, LayoutDashboard, LogOut, MessageSquareText, Plug, Radio, ServerCog, SlidersHorizontal, UserRound, UserRoundCog } from '@lucide/vue'
 import { api, AUTH_REQUIRED_EVENT, json } from './api'
 import type { AuthStatus } from './types'
 import AuthView from './components/AuthView.vue'
+import BaiBaiBookHost from './components/BaiBaiBookHost.vue'
+import { version as appVersion } from '../package.json'
+
+type UpdateInfo = {
+  current_version: string
+  latest_version: string
+  available: boolean
+  can_update: boolean
+  release_url: string
+  status: string
+  progress: number
+  error: string
+}
 
 const route = useRoute()
 const online = ref(false)
@@ -12,6 +25,11 @@ const auth = ref<AuthStatus | null>(null)
 const authLoading = ref(true)
 const authLoadError = ref('')
 const loggingOut = ref(false)
+const update = ref<UpdateInfo | null>(null)
+const startingUpdate = ref(false)
+const updating = computed(() => startingUpdate.value || ['downloading', 'restarting'].includes(update.value?.status ?? ''))
+const versionLabel = computed(() => `v${update.value?.current_version ?? appVersion}`)
+let updateTimer: ReturnType<typeof setTimeout> | undefined
 const title = computed(() => String(route.meta.title ?? 'A CAT GIRL'))
 const themeStorageKey = 'catgirl.console.theme-stage.v1'
 const themeStages = [
@@ -55,7 +73,45 @@ onMounted(async () => {
   }
 })
 
-onBeforeUnmount(() => window.removeEventListener(AUTH_REQUIRED_EVENT, handleAuthRequired))
+onBeforeUnmount(() => {
+  window.removeEventListener(AUTH_REQUIRED_EVENT, handleAuthRequired)
+  clearTimeout(updateTimer)
+})
+
+watch(() => auth.value?.authenticated, authenticated => {
+  clearTimeout(updateTimer)
+  update.value = null
+  if (authenticated) void checkUpdate()
+})
+
+async function checkUpdate() {
+  if (!auth.value?.authenticated) return
+  try {
+    const info = await api<UpdateInfo>('/api/updates')
+    if (!auth.value?.authenticated) return
+    if (updating.value && update.value && info.current_version !== update.value.current_version) {
+      window.location.reload()
+      return
+    }
+    if (info.status === 'idle' && update.value?.error) info.error = update.value.error
+    update.value = info
+  } catch {}
+  if (auth.value?.authenticated) updateTimer = setTimeout(checkUpdate, updating.value ? 1500 : 15 * 60 * 1000)
+}
+
+async function startUpdate() {
+  if (updating.value) return
+  startingUpdate.value = true
+  clearTimeout(updateTimer)
+  try {
+    update.value = await api<UpdateInfo>('/api/updates', json('POST'))
+  } catch (reason) {
+    if (update.value) update.value = { ...update.value, status: 'error', error: reason instanceof Error ? reason.message : '更新失败' }
+  } finally {
+    startingUpdate.value = false
+    if (auth.value?.authenticated) updateTimer = setTimeout(checkUpdate, 1500)
+  }
+}
 
 async function loadAuthStatus() {
   authLoading.value = true
@@ -151,7 +207,19 @@ function setThemeStage(value: number) {
         <Bot :size="18" />
         <div>
           <span class="status-line"><i :class="{ online }" />{{ online ? '服务正常' : '服务离线' }}</span>
-          <small>v1.1.0</small>
+          <small class="app-version" aria-live="polite">
+            <span v-if="updating">{{ versionLabel }}（{{ update?.status === 'downloading' ? `下载 ${update.progress}%` : '更新中…' }}）</span>
+            <button
+              v-else-if="update?.available && update.can_update"
+              class="version-link"
+              type="button"
+              :title="`更新至 v${update.latest_version}，完成后自动重启；保留预设、设置和聊天记录。`"
+              @click="startUpdate"
+            >{{ versionLabel }}（可更新）</button>
+            <a v-else-if="update?.available" class="version-link" :href="update.release_url" target="_blank" rel="noopener noreferrer">{{ versionLabel }}（可更新）</a>
+            <span v-else>{{ versionLabel }}</span>
+            <a v-if="update?.error" class="version-link update-error" :href="update.release_url" :title="update.error" target="_blank" rel="noopener noreferrer">更新失败，GitHub 下载</a>
+          </small>
         </div>
       </div>
     </aside>
@@ -196,4 +264,5 @@ function setThemeStage(value: number) {
     </section>
 
   </div>
+  <BaiBaiBookHost v-if="auth?.authenticated" />
 </template>

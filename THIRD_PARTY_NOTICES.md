@@ -26,3 +26,7 @@ The optional built-in sticker plugin describes its image collection as organized
 <https://github.com/AstrBotDevs/AstrBot/issues/2790>. The issue does not provide one
 uniform license for every submitted image. The publisher must confirm redistribution
 rights for these images before distributing a package that contains them.
+
+BaiBai Book (柏宝书), by baibai-git, is adapted from
+<https://github.com/baibai-git/ST-BaiBai-Book>. The author has authorized its
+adaptation and redistribution with A Cat Girl. Its version follows the upstream project.

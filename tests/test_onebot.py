@@ -541,6 +541,61 @@ def test_group_management_requires_real_at_and_prefix_then_censors_input(tmp_pat
         assert "秘密" not in str(messages)
 
 
+def test_group_random_reply_without_at_keeps_censor_and_message_deduplication(tmp_path: Path) -> None:
+    model_inputs = []
+
+    async def model_handler(request: httpx.Request) -> httpx.Response:
+        model_inputs.append(json.loads(request.content)["messages"][-1]["content"])
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "reply"}, "finish_reason": "stop"}]},
+        )
+
+    with make_client(tmp_path) as client:
+        configure_model(client)
+        settings = {
+            "random_reply_enabled": True, "random_reply_probability": 100,
+            "require_mention": True, "wake_prefix": "/",
+        }
+        configured = client.put(
+            "/api/plugins/group_chat_management", json={"enabled": True, "settings": settings},
+        )
+        assert configured.status_code == 200, configured.text
+        client.put(
+            "/api/plugins/group_chat_management/state",
+            json={"state": {"global_words": ["secret"], "groups": {}}},
+        )
+        client.app.state.chat_runtime.model_client = OpenAICompatibleClient(
+            transport=httpx.MockTransport(model_handler)
+        )
+        client.put("/api/onebot/config", json={"enabled": True, "group_messages": True})
+        with client.websocket_connect("/onebot/v11/ws", headers={"X-Self-ID": "90001"}) as websocket:
+            event = group_event(5201, "a secret message")
+            websocket.send_json(event)
+            reply = websocket.receive_json()
+            assert reply["action"] == "send_group_msg"
+            assert reply["params"]["group_id"] == 7788
+            assert reply["params"]["message"] == [{"type": "text", "data": {"text": "reply"}}]
+            websocket.send_json({
+                "status": "ok", "retcode": 0, "data": {"message_id": 6201}, "echo": reply["echo"],
+            })
+            client.portal.call(client.app.state.action_executor.queue.join)
+            websocket.send_json(event)
+            settings["random_reply_probability"] = 0
+            configured = client.put(
+                "/api/plugins/group_chat_management", json={"settings": settings},
+            )
+            assert configured.status_code == 200, configured.text
+            websocket.send_json(group_event(5202, "ignored message"))
+            client.portal.call(asyncio.sleep, 0.1)
+        assert model_inputs == ["a ****** message"]
+        records = client.get("/api/runtime/conversations").json()
+        assert len(records) == 1
+        messages = client.get(f"/api/runtime/conversations/{records[0]['id']}/messages").json()
+        assert [(item["role"], item["content"]) for item in messages] == [
+            ("user", "a ****** message"), ("assistant", "reply"),
+        ]
+
+
 def test_reply_merge_batches_rapid_messages_and_second_id_can_recall_turn(
     tmp_path: Path,
 ) -> None:
@@ -796,9 +851,13 @@ def test_recall_overtaking_message_preprocessing_blocks_old_turn_and_allows_rese
 
 def test_qq_regex_filters_preserve_console_history_and_skip_empty_text(tmp_path: Path) -> None:
     raw_reply = (
+        "<bbs_start>2026/7/27 21:00</bbs_start>"
         "保留全局隐藏角色隐藏"
         "<Thinking source='model'>QQ 不应看到\n第二行</Thinking>"
         "<!-- Test Inputs Were Rejected -->结尾"
+        "<bbs_end>2026/7/27 21:05</bbs_end>"
+        "<bbs_items>+ 戒指 ×1</bbs_items>"
+        "<bbs_vars>关系=信任</bbs_vars>"
     )
 
     async def model_handler(_request: httpx.Request) -> httpx.Response:

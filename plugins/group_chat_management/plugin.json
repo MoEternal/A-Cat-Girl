@@ -1,7 +1,7 @@
 {
   "id": "group_chat_management",
   "name": "群聊管理",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "群聊功能管理。",
   "entrypoint": "plugin.py",
   "author": "MoEternal",
@@ -28,6 +28,20 @@
         "title": "@AI 后回复",
         "description": "@AI 回复设置。",
         "default": false
+      },
+      "random_reply_enabled": {
+        "type": "boolean",
+        "title": "随机回复",
+        "description": "随机回复设置。",
+        "default": false
+      },
+      "random_reply_probability": {
+        "type": "number",
+        "title": "随机回复概率（%）",
+        "description": "群消息随机回复概率。",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 100
       },
       "censor_replacement": {
         "type": "string",

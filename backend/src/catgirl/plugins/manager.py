@@ -20,15 +20,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .. import __version__
 from ..database import (
     ChatMessage,
     Conversation,
+    ConversationTurn,
     Database,
     PluginConversationState,
     PluginInstallation,
+    RuntimeAction,
 )
 from ..security import SecretBox
 from .context import PluginContext, sanitize_plugin_data
@@ -44,9 +46,9 @@ ADMIN_ASSET_SUFFIXES = {
 }
 BUILT_IN_DEFAULT_PROFILE_VERSION = "20260728-v1"
 BUILT_IN_DEFAULT_ORDER = (
-    "group_chat_management",
     "regex_filter",
     "recall",
+    "baibai_book",
     "memory_system",
     "reply_merge",
     "segmented_reply",
@@ -55,6 +57,7 @@ BUILT_IN_DEFAULT_ORDER = (
     "time_awareness",
     "good_night",
     "web_search",
+    "group_chat_management",
 )
 BUILT_IN_DEFAULT_ENABLED = {
     "memory_system": False,
@@ -176,10 +179,6 @@ def _apply_builtin_upgrade_migrations(
     legacy_settings = BUILT_IN_LEGACY_SETTINGS.get(record.manifest.id, {})
     if legacy_settings:
         settings = dict(row.settings or {})
-        defaults = record.manifest.default_settings()
-        for key, legacy_values in legacy_settings.items():
-            if settings.get(key) in legacy_values:
-                settings[key] = defaults[key]
         if record.manifest.id == "sticker_reply":
             old_limit = settings.pop("max_asset_bytes", None)
             if "max_asset_mb" not in settings and isinstance(old_limit, (int, float)):
@@ -280,6 +279,8 @@ class PluginManager:
             if not root.is_dir():
                 continue
             for path in sorted(item for item in root.iterdir() if item.is_dir()):
+                if path.name == "baibai_book_private" and "baibai_book" in discovered:
+                    continue
                 manifest_path = path / "plugin.json"
                 if not manifest_path.is_file():
                     continue
@@ -305,13 +306,52 @@ class PluginManager:
         self.records = discovered
         with self.database.session_factory() as session:
             rows = {row.plugin_id: row for row in session.scalars(select(PluginInstallation)).all()}
-            profile_needs_update = not all(
-                rows.get(plugin_id) is not None
-                and rows[plugin_id].default_profile_version == BUILT_IN_DEFAULT_PROFILE_VERSION
-                for plugin_id in BUILT_IN_DEFAULT_ENABLED
+            legacy_id = "baibai_book_private"
+            if legacy_id in rows and "baibai_book" in discovered and "baibai_book" not in rows:
+                legacy = rows.pop(legacy_id)
+                memory_root = (self.installed_dir.parent / "plugin_memory").resolve()
+                legacy_memory = (memory_root / legacy_id).resolve()
+                memory = (memory_root / "baibai_book").resolve()
+                if legacy_memory.parent != memory_root or memory.parent != memory_root:
+                    raise PluginError("柏宝书记忆目录越界")
+                if legacy_memory.exists():
+                    if memory.exists():
+                        raise PluginError("柏宝书新旧记忆目录同时存在，无法自动迁移")
+                    legacy_memory.rename(memory)
+                row = PluginInstallation(
+                    plugin_id="baibai_book",
+                    **{column.name: getattr(legacy, column.name)
+                       for column in PluginInstallation.__table__.columns if column.name != "plugin_id"},
+                )
+                session.add(row)
+                session.flush()
+                session.execute(update(PluginConversationState).where(
+                    PluginConversationState.plugin_id == legacy_id,
+                ).values(plugin_id="baibai_book"))
+                session.execute(update(RuntimeAction).where(
+                    RuntimeAction.plugin_id == legacy_id,
+                ).values(plugin_id="baibai_book"))
+                for turn in session.scalars(select(ConversationTurn).where(
+                    ConversationTurn.plugin_state_snapshot.contains(legacy_id),
+                )):
+                    turn.plugin_state_snapshot = [
+                        {**snapshot, "plugin_id": "baibai_book"}
+                        if snapshot.get("plugin_id") == legacy_id else snapshot
+                        for snapshot in turn.plugin_state_snapshot
+                    ]
+                session.delete(legacy)
+                rows["baibai_book"] = row
+            book_needs_order = "baibai_book" in discovered and (
+                "baibai_book" not in rows
+                or rows["baibai_book"].default_profile_version != "20260906-order"
+            )
+            profile_needs_update = not any(
+                row.position > 0
+                for plugin_id, row in rows.items()
                 if plugin_id in discovered
             )
             next_position = max((row.position for row in rows.values()), default=0) + 1
+            new_plugin_ids: set[str] = set()
             for plugin_id in sorted(discovered):
                 record = discovered[plugin_id]
                 row = rows.get(plugin_id)
@@ -337,6 +377,7 @@ class PluginManager:
                     )
                     session.add(row)
                     rows[plugin_id] = row
+                    new_plugin_ids.add(plugin_id)
                     next_position += 1
                 else:
                     previous_version = str(row.version or "")
@@ -364,12 +405,29 @@ class PluginManager:
                 )
             else:
                 ordered_rows = sorted(visible_rows, key=lambda row: (row.position, row.plugin_id))
+            if book_needs_order:
+                book = rows["baibai_book"]
+                if "memory_system" in discovered and (
+                    "baibai_book" in new_plugin_ids
+                    or book.position <= 0
+                ):
+                    ordered_rows.remove(book)
+                    ordered_rows.insert(ordered_rows.index(rows["memory_system"]), book)
+                book.default_profile_version = "20260906-order"
+            if (
+                "group_chat_management" in discovered
+                and rows["group_chat_management"].default_profile_version != "20260906-order"
+            ):
+                group = rows["group_chat_management"]
+                if "group_chat_management" in new_plugin_ids or group.position <= 0:
+                    ordered_rows.remove(group)
+                    ordered_rows.append(group)
+                group.default_profile_version = "20260906-order"
             for position, row in enumerate(ordered_rows, 1):
                 row.position = position
-            for plugin_id, enabled in BUILT_IN_DEFAULT_ENABLED.items():
+            for plugin_id in BUILT_IN_DEFAULT_ENABLED:
                 row = rows.get(plugin_id)
                 if row is not None and row.built_in and row.default_profile_version != BUILT_IN_DEFAULT_PROFILE_VERSION:
-                    row.enabled = enabled
                     row.default_profile_version = BUILT_IN_DEFAULT_PROFILE_VERSION
             session.commit()
 
@@ -397,15 +455,21 @@ class PluginManager:
             session.commit()
 
     def resolve_admin_asset(self, plugin_id: str, asset_path: str) -> Path:
-        record = self.records.get(plugin_id)
-        if record is None or not record.manifest.admin_ui:
-            raise PluginError("插件没有管理页面")
         normalized = PurePosixPath(asset_path.replace("\\", "/"))
         if normalized.is_absolute() or any(part in {"", ".", ".."} for part in normalized.parts):
             raise PluginError("插件管理资源路径无效")
-        admin_entry = (record.path / record.manifest.admin_ui).resolve()
-        admin_root = admin_entry.parent
-        target = record.path.joinpath(*normalized.parts).resolve()
+        if plugin_id == "baibai_book_private" and normalized.parts[:2] == ("ui", "uploads") and "baibai_book" in self.records:
+            admin_root = (self.installed_dir / plugin_id / "ui" / "uploads").resolve()
+            if not admin_root.is_relative_to(self.installed_dir.resolve()):
+                raise PluginError("插件管理资源路径越界")
+            target = admin_root.joinpath(*normalized.parts[2:]).resolve()
+        else:
+            record = self.records.get(plugin_id)
+            if record is None or not record.manifest.admin_ui:
+                raise PluginError("插件没有管理页面")
+            admin_entry = (record.path / record.manifest.admin_ui).resolve()
+            admin_root = admin_entry.parent
+            target = record.path.joinpath(*normalized.parts).resolve()
         if target != admin_root and admin_root not in target.parents:
             raise PluginError("插件管理资源路径越界")
         if target.suffix.lower() not in ADMIN_ASSET_SUFFIXES or not target.is_file():

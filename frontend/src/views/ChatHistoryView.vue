@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import {
   Bot,
+  BookOpen,
   BrainCircuit,
   Check,
   ChevronDown,
@@ -44,6 +45,61 @@ const messageList = ref<HTMLElement | null>(null)
 const importInput = ref<HTMLInputElement | null>(null)
 const floorLimit = ref(100)
 const form = reactive({ title: '' })
+const baibaiFloorPanels = ref(false)
+const baibaiExpandedFloor = ref<number | null>(null)
+const baibaiRevision = ref(0)
+
+type BaiBaiFloor = {
+  omitted?: boolean
+  memory?: { stored?: boolean, valid?: boolean, summary?: string, delta?: unknown }
+}
+
+function baibaiApi() {
+  return (window as typeof window & {
+    STBaiBaiBook?: {
+      getSnapshot(): { chat?: { id?: string | null } }
+      getFloor(floor: number): BaiBaiFloor
+    }
+  }).STBaiBaiBook
+}
+
+function onBaibaiPrefs(event: Event) {
+  const detail = (event as CustomEvent<{ showFloorPanel?: boolean }>).detail
+  baibaiFloorPanels.value = detail?.showFloorPanel === true
+}
+
+function onBaibaiChanged() {
+  baibaiRevision.value += 1
+}
+
+function baibaiFloor(message: ChatMessage): BaiBaiFloor | null {
+  void baibaiRevision.value
+  if (!baibaiFloorPanels.value || message.role !== 'assistant' || !selected.value) return null
+  const api = baibaiApi()
+  if (!api || api.getSnapshot()?.chat?.id !== selected.value.id) return null
+  try {
+    return api.getFloor(message.position)
+  } catch {
+    return null
+  }
+}
+
+async function toggleBaibaiOmit(message: ChatMessage, floor: BaiBaiFloor) {
+  if (!selected.value) return
+  try {
+    await api(`/api/plugins/baibai_book/admin-actions/set-floor-omit`, json('POST', {
+      payload: {
+        conversation_id: selected.value.id,
+        position: message.position,
+        omit: !floor.omitted,
+      },
+    }))
+    notice.value = floor.omitted ? '已恢复该楼层的记忆处理' : '已将该楼层标记为番外'
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '楼层标记失败'
+  }
+}
+
 const routes = computed(() => Array.from(new Set(records.value.map((item) => item.external_id))))
 const routeRecords = computed(() => records.value.filter((item) => item.external_id === selectedRoute.value))
 const selected = computed(() => records.value.find((item) => item.id === selectedId.value) ?? null)
@@ -389,7 +445,18 @@ async function exportRecord() {
 
 onMounted(() => {
   restoreFloorLimit()
+  const stored = (window as typeof window & { __catgirlBaiBaiPrefs?: { showFloorPanel?: boolean } }).__catgirlBaiBaiPrefs
+  baibaiFloorPanels.value = stored?.showFloorPanel === true
+  window.addEventListener('catgirl:baibai-prefs', onBaibaiPrefs)
+  window.addEventListener('st-baibai-book:changed', onBaibaiChanged)
+  window.addEventListener('st-baibai-book:ready', onBaibaiChanged)
   void load()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('catgirl:baibai-prefs', onBaibaiPrefs)
+  window.removeEventListener('st-baibai-book:changed', onBaibaiChanged)
+  window.removeEventListener('st-baibai-book:ready', onBaibaiChanged)
 })
 </script>
 
@@ -484,6 +551,20 @@ onMounted(() => {
                   <p>{{ message.content }}</p>
                 </template>
                 <small v-if="message.total_tokens" class="history-token-usage">{{ message.total_tokens }} tokens · {{ message.message_metadata.token_usage_estimated ? '本地分词' : 'API usage' }}</small>
+                <template v-for="floor in [baibaiFloor(message)]" :key="`baibai-${message.id}`">
+                  <template v-if="floor">
+                    <div class="baibai-floor-actions">
+                      <button type="button" @click="baibaiExpandedFloor = baibaiExpandedFloor === message.position ? null : message.position">
+                        <BookOpen :size="14" />{{ floor.memory?.valid ? '查看本楼摘要' : '本楼尚未摘要' }}
+                      </button>
+                      <button type="button" @click="toggleBaibaiOmit(message, floor)">{{ floor.omitted ? '取消番外' : '标记番外' }}</button>
+                    </div>
+                    <div v-if="baibaiExpandedFloor === message.position" class="baibai-floor-detail">
+                      <strong>{{ floor.memory?.valid ? floor.memory.summary : '当前楼层没有有效摘要。' }}</strong>
+                      <pre v-if="floor.memory?.delta">{{ JSON.stringify(floor.memory.delta, null, 2) }}</pre>
+                    </div>
+                  </template>
+                </template>
               </div>
             </article>
             <div v-if="!messages.length" class="empty-state history-empty"><MessageSquareText :size="28" /><strong>这份记录还没有消息</strong></div>

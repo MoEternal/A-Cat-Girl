@@ -43,6 +43,14 @@ TEST_INPUTS_REJECTED_PATTERN = re.compile(
     r"<!--\s*Test Inputs Were Rejected\s*-->",
     re.IGNORECASE,
 )
+BAIBAI_QQ_BLOCK_PATTERN = re.compile(
+    r"<(?P<tag>bbs_(?:start|end|items|vars))\b[^>]*>[\s\S]*?</(?P=tag)\s*>",
+    re.IGNORECASE,
+)
+BAIBAI_QQ_TAG_PATTERN = re.compile(
+    r"</?bbs_(?:start|end|items|vars)\b[^>]*>",
+    re.IGNORECASE,
+)
 LOGGER = logging.getLogger("catgirl.onebot")
 
 
@@ -1487,7 +1495,9 @@ class OneBotGateway:
 
     @staticmethod
     def _strip_qq_hidden_markers(text: str) -> str:
-        return TEST_INPUTS_REJECTED_PATTERN.sub("", text)
+        text = TEST_INPUTS_REJECTED_PATTERN.sub("", text)
+        text = BAIBAI_QQ_BLOCK_PATTERN.sub("", text)
+        return BAIBAI_QQ_TAG_PATTERN.sub("", text)
 
     def _active_character_id(self) -> str:
         with self.database.session_factory() as session:

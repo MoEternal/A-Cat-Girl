@@ -815,6 +815,7 @@ class ChatRuntime:
     ) -> list[CompiledMessage]:
         macro_context = macro_context or MacroContext()
         result = list(compiled)
+        native_prompts: list[dict[str, Any]] = []
         legacy_additions: list[tuple[str, str, str]] = []
         for addition in additions:
             content = render_macros(
@@ -827,14 +828,26 @@ class ChatRuntime:
             role = str(addition.get("role", "system"))
             if role not in {"system", "user", "assistant"}:
                 role = "system"
-            source = str(
-                addition.get("_compiled_source")
-                or addition.get("source")
-                or ""
-            ).strip()
-            legacy_additions.append((role, content, source))
+            try:
+                position = int(addition.get("position", -1))
+            except (TypeError, ValueError):
+                position = -1
+            if (
+                addition.get("source") == "baibai_book"
+                and position == 1
+                and "depth" in addition
+            ):
+                native_prompts.append({**addition, "content": content.strip(), "role": role})
+            else:
+                source = str(
+                    addition.get("_compiled_source")
+                    or addition.get("source")
+                    or ""
+                ).strip()
+                legacy_additions.append((role, content, source))
 
-        # Plugin additions are inserted immediately before the latest user message.
+        # Keep the established behavior for plugins that do not expose an ST
+        # setExtensionPrompt position/depth tuple.
         insert_at = len(result)
         for index in range(len(result) - 1, -1, -1):
             if result[index].source == "chatHistory" and result[index].role == "user":
@@ -844,6 +857,59 @@ class ChatRuntime:
             compiled_source = f"pluginAddition:{source}" if source else "pluginAddition"
             result.insert(insert_at + offset, CompiledMessage(role, content, compiled_source))
 
+        # SillyTavern's populationInjectionPrompts/doChatInject processes IN_CHAT
+        # prompts by ascending depth, then SYSTEM -> USER -> ASSISTANT. Prompts
+        # sharing a depth and role are sorted by extension key and joined.
+        grouped: dict[int, dict[str, list[dict[str, Any]]]] = {}
+        for addition in sorted(native_prompts, key=lambda item: str(item.get("key") or "")):
+            try:
+                depth_number = float(addition.get("depth", 0))
+            except (TypeError, ValueError):
+                continue
+            if not depth_number.is_integer():
+                continue
+            depth = int(depth_number)
+            if depth < 0 or depth > 10000:
+                continue
+            grouped.setdefault(depth, {}).setdefault(str(addition["role"]), []).append(addition)
+
+        for depth in sorted(grouped):
+            depth_messages: list[CompiledMessage] = []
+            for role in ("system", "user", "assistant"):
+                prompts = grouped[depth].get(role, [])
+                if not prompts:
+                    continue
+                content = "\n".join(str(item["content"]).strip() for item in prompts).strip()
+                if not content:
+                    continue
+                keys = "+".join(str(item.get("key") or "") for item in prompts)
+                source = str(
+                    prompts[0].get("_compiled_source")
+                    or prompts[0].get("source")
+                    or "baibai_book"
+                )
+                depth_messages.append(
+                    CompiledMessage(
+                        role,
+                        content,
+                        f"pluginAddition:{source}:{depth}:{keys}",
+                    )
+                )
+            if not depth_messages:
+                continue
+
+            history_indexes = [
+                index for index, message in enumerate(result) if message.source == "chatHistory"
+            ]
+            if not history_indexes:
+                insert_at = len(result)
+            elif depth == 0:
+                insert_at = history_indexes[-1] + 1
+            elif depth >= len(history_indexes):
+                insert_at = history_indexes[0]
+            else:
+                insert_at = history_indexes[-depth]
+            result[insert_at:insert_at] = depth_messages
         return result
 
     @staticmethod

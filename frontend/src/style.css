@@ -446,6 +446,10 @@ button {
   font-size: 10px;
 }
 
+.version-link { padding: 0; color: inherit; background: none; border: 0; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.version-link:hover { color: var(--accent-light); }
+.app-version .update-error { display: block; margin-top: 4px; color: var(--danger); }
+
 .status-line {
   display: flex;
   align-items: center;
@@ -1969,6 +1973,88 @@ button {
 .plugin-list { max-height: calc(100vh - 202px); }
 .plugin-row { grid-template-columns: 26px 34px minmax(0, 1fr) 9px; }
 .plugin-drag-handle { height: 36px; }
+.baibai-host-frame {
+  position: fixed;
+  z-index: 1000;
+  top: 50%;
+  left: 50%;
+  width: min(880px, calc(100vw - 48px));
+  height: 82vh;
+  max-height: 820px;
+  visibility: hidden;
+  pointer-events: none;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: 0 26px 90px rgba(0, 0, 0, 0.52);
+  transform: translate(-50%, -50%);
+}
+.baibai-host-frame.visible { visibility: visible; pointer-events: auto; }
+.baibai-host-backdrop {
+  position: fixed;
+  z-index: 999;
+  inset: 0;
+  pointer-events: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: rgba(5, 7, 10, 0.18);
+  backdrop-filter: blur(8px) brightness(0.68) saturate(0.78);
+}
+.baibai-topbar-button { flex: 0 0 auto; }
+.baibai-quick-button {
+  position: fixed;
+  z-index: 70;
+  right: 20px;
+  bottom: 20px;
+  display: inline-flex;
+  height: 38px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+.baibai-orb-button {
+  position: fixed;
+  z-index: 71;
+  top: calc(50% - var(--baibai-orb-size) / 2);
+  display: grid;
+  width: var(--baibai-orb-size);
+  height: var(--baibai-orb-size);
+  padding: 0;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+  opacity: var(--baibai-orb-opacity);
+  cursor: grab;
+  touch-action: none;
+}
+.baibai-orb-button:hover,
+.baibai-orb-button:focus-visible { opacity: 1; }
+.baibai-orb-button:active { cursor: grabbing; }
+.baibai-orb-button.shape-circle { border-radius: 50%; }
+.baibai-orb-button.shape-bookmark { height: calc(var(--baibai-orb-size) * 1.18); border-radius: 5px 5px 12px 12px; }
+.baibai-orb-button img { width: 100%; height: 100%; object-fit: cover; }
+@media (max-width: 640px) {
+  .baibai-host-frame {
+    top: 4vh;
+    left: 0;
+    width: 100%;
+    height: 96vh;
+    max-height: none;
+    border-radius: 18px 18px 0 0;
+    transform: none;
+  }
+}
 .plugin-symbol { color: var(--muted); background: var(--surface-strong); }
 .plugin-symbol.running { color: var(--green); background: var(--green-soft); }
 .plugin-state-dot {
@@ -2068,6 +2154,7 @@ button {
 .regex-flags label { display: inline-flex; min-height: 30px; align-items: center; gap: 6px; padding: 0 8px; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; font-size: 9px; }
 .regex-flags input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
 .regex-flags code { color: var(--accent-light); font-size: 11px; font-weight: 800; }
+.group-chat-editor-section .plugin-settings-grid { margin-bottom: 18px; }
 .group-chat-editor-heading { align-items: flex-end; }
 .group-chat-editor-actions { display: flex; gap: 8px; }
 .group-chat-toolbar { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 13px; }
@@ -2419,6 +2506,23 @@ button {
 .history-message-editor-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 7px; }
 .history-message-editor-actions .icon-button { width: 30px; height: 30px; }
 .history-token-usage { margin-top: 7px; }
+.baibai-floor-actions { display: flex; gap: 7px; margin-top: 10px; }
+.baibai-floor-actions button {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--surface);
+  font-size: 10px;
+  cursor: pointer;
+}
+.baibai-floor-detail { margin-top: 8px; padding: 10px; border-left: 2px solid var(--accent); background: var(--surface-soft); }
+.baibai-floor-detail strong { display: block; color: var(--text); font-size: 11px; line-height: 1.7; white-space: pre-wrap; }
+.baibai-floor-detail pre { max-height: 220px; overflow: auto; margin: 8px 0 0; color: var(--muted); font-size: 9px; white-space: pre-wrap; }
 .history-empty { min-height: 220px; }
 .world-entry-actions { margin-top: auto; padding-top: 4px; }
 .entry-status { color: var(--muted); font-size: 9px; }

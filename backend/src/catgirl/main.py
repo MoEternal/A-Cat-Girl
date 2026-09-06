@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,7 +13,8 @@ from .action_executor import ActionExecutor
 from .api import router
 from .auth import AuthManager, ManagementAuthMiddleware, router as auth_router
 from .chat_runtime import ChatRuntime
-from .config import get_settings
+from . import __version__
+from .config import APPLICATION_ROOT, FROZEN, get_settings
 from .database import Database
 from .model_client import OpenAICompatibleClient
 from .media_runtime import MediaReceiver
@@ -20,6 +22,7 @@ from .onebot import OneBotGateway
 from .plugins.manager import PluginManager
 from .runtime_logs import RuntimeLogStore
 from .security import SecretBox
+from .updater import AppUpdater, router as updater_router
 
 
 LOGGER = logging.getLogger("catgirl.app")
@@ -96,7 +99,7 @@ def create_app(
 
     app = FastAPI(
         title="A CAT GIRL API",
-        version="1.1.0",
+        version="1.2.0",
         lifespan=lifespan,
     )
     app.state.database = database
@@ -108,6 +111,8 @@ def create_app(
     app.state.onebot_gateway = onebot_gateway
     app.state.media_receiver = media_receiver
     app.state.log_store = log_store
+    edition = "windows-x64" if FROZEN else "windows-web-x64" if sys.platform == "win32" else "linux" if sys.platform == "linux" else ""
+    app.state.updater = AppUpdater(APPLICATION_ROOT, resolved_data_dir, __version__, edition)
     app.state.allow_unconfigured_management = allow_unconfigured_management
     app.add_middleware(ManagementAuthMiddleware)
     app.add_middleware(
@@ -128,6 +133,7 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(router)
+    app.include_router(updater_router)
 
     frontend_dist = settings.frontend_dist
     if frontend_dist.is_dir():

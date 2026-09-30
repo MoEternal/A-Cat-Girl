@@ -1,6 +1,6 @@
 # NapCat / OneBot 11 接入
 
-一只猫娘提供 OneBot 11 反向 WebSocket 服务。默认关闭，必须在管理页“QQ 接入”中保存并启用。
+一只猫娘提供 OneBot 11 反向 WebSocket 服务。默认关闭，必须在管理页“账号连接”的 QQ 页面中保存并启用。
 
 ## NapCat 连接参数
 

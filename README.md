@@ -65,7 +65,7 @@
 |---|---:|---|
 | 群聊管理 | 关闭 | 群聊功能管理。 |
 | 正则 | 开启 | 按全局或角色规则处理发送的回复。 |
-| 同步撤回 | 开启 | 用户在有效窗口内撤回消息后，同步撤回对应 AI 回复并回滚聊天记录与记忆。 |
+| 同步撤回 | 开启 | QQ 用户在有效窗口内撤回消息后，同步撤回对应 AI 回复并回滚聊天记录与记忆；微信暂不支持同步撤回。 |
 | 柏宝书 | 关闭 | 支持自动摘要、分层整理与记忆召回的角色记忆插件。原项目：https://github.com/baibai-git/ST-BaiBai-Book |
 | 记忆系统（测试） | 关闭 | 维护角色人设、关系、事件、约定、物品和长期剧情记忆。**记忆系统尚未经长期测试，稳定性未知，建议使用“柏宝书”记忆插件**。 |
 | 回复合并 | 开启 | 合并用户短时间内连续发送的消息，实现用户端分段输入。 |
@@ -99,9 +99,9 @@
 
 | 平台 | 文件 | 启动方式 |
 |---|---|---|
-| Windows 桌面版 | `A-Cat-Girl-v1.2.0-windows-x64.zip` | 解压整个目录后运行 `A Cat Girl.exe`。 |
-| Windows 网页版 | `A-Cat-Girl-v1.2.0-windows-web-x64.zip` | 解压后双击 `启动一只猫娘.cmd`。 |
-| Linux 网页版 | `A-Cat-Girl-v1.2.0-linux.tar.gz` | 解压后运行 `bash start.sh`。 |
+| Windows 桌面版 | `A-Cat-Girl-v2.0.0-windows-x64.zip` | 解压整个目录后运行 `A Cat Girl.exe`。 |
+| Windows 网页版 | `A-Cat-Girl-v2.0.0-windows-web-x64.zip` | 解压后双击 `启动一只猫娘.cmd`。 |
+| Linux 网页版 | `A-Cat-Girl-v2.0.0-linux.tar.gz` | 解压后运行 `bash start.sh`。 |
 
 ### Windows 桌面版
 

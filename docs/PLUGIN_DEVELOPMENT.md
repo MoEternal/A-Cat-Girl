@@ -76,8 +76,8 @@ plugin = MyPlugin()
 - `before_prompt_compile`：Prompt 编译前调用，可返回 `prompt_addition`。
 - `before_response_split`：完整模型回复进入分段处理前调用，可标记不应参与分段的分隔符位置。
 - `after_model_response`：模型生成完成后调用。
-- `before_send`：QQ 发送前调用。
-- `after_send`：QQ 发送完成后调用。
+- `before_send`：QQ／微信文本发送前调用。
+- `after_send`：发送完成后的预留钩子；当前发送器尚未触发。
 
 钩子可以是同步或异步方法，签名均为 `(context, event)`。返回 `PluginResult(consume=True)` 可阻止同一事件继续传给后面的插件，适合命令和休眠消息缓冲。
 
@@ -87,8 +87,8 @@ plugin = MyPlugin()
 
 - `context.settings`：当前设置的只读副本。
 - `context.state`、`replace_state()`、`patch_state()`：插件独立持久状态。
-- `get_conversation_state()`、`replace_conversation_state()`、`patch_conversation_state()`：按具体聊天记录隔离的持久状态；切换同一 QQ 的聊天记录时不会串线。
-- `await context.generate_text()`：使用当前组合预设的供应商执行静默文本分析；结果不发送到 QQ，也不写入聊天历史。插件必须声明 `model.generate.selected_provider`。
+- `get_conversation_state()`、`replace_conversation_state()`、`patch_conversation_state()`：按具体聊天记录隔离的持久状态；切换同一会话的聊天记录时不会串线。
+- `await context.generate_text()`：使用当前组合预设的供应商执行静默文本分析；结果不发送到聊天软件，也不写入聊天历史。插件必须声明 `model.generate.selected_provider`。
 - `context.get_conversation_messages()`：只读最近的安全文本历史，用于补漏或统计；插件必须声明 `message.history.read`，最多读取 200 条。
 - `resolve_asset(relative_path)`：只允许读取插件目录内的文件。
 - `schedule_interval(name, seconds, callback)` 和 `cancel_schedule(name)`：周期任务。
@@ -97,7 +97,7 @@ plugin = MyPlugin()
 
 插件状态和动作只允许 JSON 值，单个字符串最大 100,000 字符，任何 `data:image/...;base64` 都会被拒绝。图片动作应传受控文件路径或媒体引用，不传 base64。
 
-`before_send` 的 `event.response_text` 是即将发给 QQ 的当前文本段，`event.metadata.character_id` 是生成该回复时使用的角色卡 ID。插件可在结果 `metadata.outbound_text` 中返回替换后的文本；返回空字符串会静默跳过该文本动作。此钩子位于 QQ 出口，不会改写模型原始回复、聊天历史或控制台内容。
+`before_send` 的 `event.response_text` 是即将发给 QQ／微信的当前文本段，`event.metadata.character_id` 是生成该回复时使用的角色卡 ID。插件可在结果 `metadata.outbound_text` 中返回替换后的文本；返回空字符串会静默跳过该文本动作。此钩子位于聊天软件的文本发送出口，不会改写模型原始回复、聊天历史或控制台内容。
 
 `before_qq_message` 只由 OneBot 入站调用。`event.metadata` 提供 `message_type`、`group_id`、`self_id`、`sender_role`、`mentioned_self` 和 `has_media`；其中 `mentioned_self` 只识别结构化 OneBot `at` 消息段或 CQ `at` 码，不把普通文本中的 `@` 当成提及。该钩子返回的 `metadata.inbound_text` 会成为后续插件、聊天历史与模型共同使用的正文。
 
@@ -125,7 +125,7 @@ PUT /api/plugins/{plugin_id}/state
 
 ## 动作约定
 
-当前内置插件使用以下结构化动作，未来 NapCat 与模型运行时也按这些动作接入：
+当前内置插件、通讯适配器与模型运行时使用以下结构化动作：
 
 - `send_text`、`send_image`
 - `request_generation`
@@ -139,4 +139,4 @@ PUT /api/plugins/{plugin_id}/state
 
 管理页接受 ZIP，压缩包最大 32 MB、解压后最大 128 MB、最多 1,200 个文件。安装器拒绝绝对路径、`..` 路径穿越、符号链接、多个清单和覆盖内置插件。内置插件不能卸载，但可以停用。
 
-`request_generation` 已由统一模型运行时执行；`send_text` / `send_image` 会进入持久动作队列，并在 NapCat 反向 WebSocket 在线时通过统一发送器执行。离线时发送动作保持 `pending`。插件本身不应直接连接 NapCat 或自行调用供应商。
+`request_generation` 已由统一模型运行时执行；`send_text` / `send_image` 会进入持久动作队列，并在对应 QQ／微信通道在线时通过统一出站路由交给适配器执行。离线时发送动作保持 `pending`。插件本身不应直接连接 NapCat／WeChatFerry，也不应自行调用供应商。

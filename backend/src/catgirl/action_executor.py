@@ -20,6 +20,10 @@ GenerationHandler = Callable[[str, dict[str, Any]], Awaitable[Any]]
 OutboundSender = Callable[[str, PluginAction], Any | Awaitable[Any]]
 
 
+class OutboundUnavailable(ConnectionError):
+    pass
+
+
 class ActionExecutor:
     INTERNAL_ACTIONS = {
         "history_filter",
@@ -205,7 +209,7 @@ class ActionExecutor:
             with self.database.session_factory() as session:
                 stored = session.get(RuntimeAction, action_id)
                 if stored is not None and stored.status != "cancelled":
-                    stored.status = "failed"
+                    stored.status = "pending" if isinstance(exc, OutboundUnavailable) else "failed"
                     stored.error = f"{type(exc).__name__}: {exc}"[:4000]
                     session.commit()
             return

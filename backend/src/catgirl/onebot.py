@@ -223,7 +223,6 @@ class OneBotGateway:
         self.early_recalls.clear()
         self.connections.clear()
         self.turn_tasks.clear()
-        self.action_executor.outbound_sender = None
 
     async def _start_reverse_server(self, config: OneBotConfig) -> None:
         raw_url = config.reverse_ws_url.strip()
@@ -412,7 +411,6 @@ class OneBotGateway:
     async def _register_connection(self, connection: OneBotConnection) -> None:
         self.connections[connection.key] = connection
         self.forward_error = ""
-        self.action_executor.outbound_sender = self.send_plugin_action
         LOGGER.info(
             "OneBot 已连接 | mode=%s | self_id=%s",
             connection.mode,
@@ -429,8 +427,6 @@ class OneBotGateway:
                 connection.mode,
                 connection.self_id or "unknown",
             )
-        if not self.connections:
-            self.action_executor.outbound_sender = None
 
     async def _consume_payload(self, connection: OneBotConnection, payload: Any) -> None:
         if not isinstance(payload, dict):
@@ -1471,6 +1467,7 @@ class OneBotGateway:
         conversation_id: str,
         source_plugin_id: str,
         character_id: str,
+        channel: str = "qq",
     ) -> str:
         text = self._strip_qq_hidden_markers(text)
         resolved_character_id = character_id or self._active_character_id()
@@ -1484,7 +1481,7 @@ class OneBotGateway:
                 metadata={
                     "character_id": resolved_character_id,
                     "source_plugin_id": source_plugin_id,
-                    "channel": "qq",
+                    "channel": channel,
                 },
             ),
         )
@@ -1592,10 +1589,10 @@ class OneBotGateway:
         )
         with self.database.session_factory() as session:
             pending = session.scalar(
-                select(func.count()).select_from(RuntimeAction).where(RuntimeAction.status == "pending")
+                select(func.count()).select_from(RuntimeAction).where(RuntimeAction.status == "pending", RuntimeAction.conversation_id.startswith("qq:"))
             ) or 0
             failed = session.scalar(
-                select(func.count()).select_from(RuntimeAction).where(RuntimeAction.status == "failed")
+                select(func.count()).select_from(RuntimeAction).where(RuntimeAction.status == "failed", RuntimeAction.conversation_id.startswith("qq:"))
             ) or 0
         return {
             "enabled": config.enabled,

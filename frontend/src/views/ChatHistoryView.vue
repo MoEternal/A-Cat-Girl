@@ -325,7 +325,7 @@ function toggleSelectAll() {
 async function removeSelectedMessages() {
   if (!selected.value || selectedMessageIds.value.length === 0) return
   const count = selectedMessageIds.value.length
-  if (!window.confirm(`删除已选择的 ${count} 条聊天消息？\n\n只会删除本地聊天记录，不会撤回 QQ 中已经发送的消息。`)) return
+  if (!window.confirm(`删除已选择的 ${count} 条聊天消息？\n\n只会删除本地聊天记录，不会撤回聊天软件中已经发送的消息。`)) return
   const recordId = selected.value.id
   const route = selected.value.external_id
   deletingMessages.value = true
@@ -472,7 +472,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-if="routes.length" class="history-route-select">
-        <label class="field"><span>QQ 会话</span><select v-model="selectedRoute" @change="changeRoute"><option v-for="route in routes" :key="route" :value="route">{{ routeLabel(route) }}</option></select></label>
+        <label class="field"><span>聊天软件会话</span><select v-model="selectedRoute" @change="changeRoute"><option v-for="route in routes" :key="route" :value="route">{{ routeLabel(route) }}</option></select></label>
       </div>
       <div class="item-list history-record-list">
         <button

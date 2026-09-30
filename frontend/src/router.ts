@@ -21,7 +21,7 @@ export const router = createRouter({
     { path: '/user-personas', name: 'user-personas', component: UserPersonasView, meta: { title: '用户人设' } },
     { path: '/characters', name: 'characters', component: CharactersView, meta: { title: '角色人设' } },
     { path: '/plugins', name: 'plugins', component: PluginsView, meta: { title: '插件' } },
-    { path: '/qq-connection', name: 'qq-connection', component: QqConnectionView, meta: { title: 'QQ连接' } },
+    { path: '/qq-connection', name: 'qq-connection', component: QqConnectionView, meta: { title: '账号连接' } },
     { path: '/chat-history', name: 'chat-history', component: ChatHistoryView, meta: { title: '聊天记录' } },
     { path: '/world-books', name: 'world-books', component: WorldBooksView, meta: { title: '世界书' } },
   ],

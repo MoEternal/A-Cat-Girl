@@ -243,6 +243,29 @@ class OneBotConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class WeChatConfig(Base):
+    __tablename__ = "wechat_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    host: Mapped[str] = mapped_column(String(253), default="127.0.0.1", nullable=False)
+    port: Mapped[int] = mapped_column(Integer, default=10086, nullable=False)
+    private_messages: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    group_messages: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    private_allowlist: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    group_allowlist: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    api_timeout_seconds: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
+
+
+class WeChatEvent(Base):
+    __tablename__ = "wechat_events"
+
+    event_key: Mapped[str] = mapped_column(String(240), primary_key=True)
+    status: Mapped[str] = mapped_column(String(30), default="processing", nullable=False)
+    error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
 class OneBotEvent(Base):
     __tablename__ = "onebot_events"
 

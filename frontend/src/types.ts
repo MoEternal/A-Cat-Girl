@@ -305,6 +305,28 @@ export interface PluginStateResponse<T = Record<string, unknown>> {
   state: T
 }
 
+export interface WeChatConfig {
+  enabled: boolean
+  host: string
+  port: number
+  private_messages: boolean
+  group_messages: boolean
+  private_allowlist: string[]
+  group_allowlist: string[]
+  api_timeout_seconds: number
+}
+
+export interface WeChatStatus {
+  enabled: boolean
+  connected: boolean
+  self_id: string
+  connected_at: string | null
+  last_event_at: string | null
+  pending_actions: number
+  failed_actions: number
+  connection_error: string
+}
+
 export interface OneBotConfig {
   id: number
   enabled: boolean

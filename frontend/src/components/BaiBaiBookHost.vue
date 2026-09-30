@@ -37,6 +37,24 @@ function adminUrl(plugin: Plugin): string {
   return `/api/plugins/${encodeURIComponent(plugin.id)}/assets/${path}?embedded=1&ver=${encodeURIComponent(plugin.version)}`
 }
 
+function syncPlugins(plugins: Plugin[]) {
+  const plugin = plugins.find(item => item.id === 'baibai_book' && item.enabled && item.admin_ui)
+  const url = plugin ? adminUrl(plugin) : ''
+  if (source.value === url) return
+  source.value = url
+  ready.value = false
+  visible.value = false
+  pendingOpen = false
+  prefs.showTopBar = false
+  prefs.showQuickReply = false
+  prefs.showOrb = false
+  stopOrbDrag()
+}
+
+function pluginsChanged(event: Event) {
+  syncPlugins((event as CustomEvent<Plugin[]>).detail)
+}
+
 function postOpen() {
   if (!ready.value || !frame.value?.contentWindow) return
   frame.value.contentWindow.postMessage({ type: 'catgirl:baibai-open' }, window.location.origin)
@@ -106,16 +124,16 @@ function receive(event: MessageEvent) {
 
 onMounted(async () => {
   window.addEventListener('catgirl:open-baibai', open)
+  window.addEventListener('catgirl:plugins-changed', pluginsChanged)
   window.addEventListener('message', receive)
   try {
-    const plugins = await api<Plugin[]>('/api/plugins')
-    const plugin = plugins.find(item => item.id === 'baibai_book' && item.enabled && item.admin_ui)
-    if (plugin) source.value = adminUrl(plugin)
+    syncPlugins(await api<Plugin[]>('/api/plugins'))
   } catch {}
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('catgirl:open-baibai', open)
+  window.removeEventListener('catgirl:plugins-changed', pluginsChanged)
   window.removeEventListener('message', receive)
   stopOrbDrag()
 })

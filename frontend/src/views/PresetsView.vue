@@ -343,7 +343,7 @@ onMounted(load)
               <label class="setting-toggle">
                 <input v-model="form.streaming" type="checkbox" />
                 <span class="check-control"><Check :size="13" /></span>
-                <span><strong>流式传输</strong><small>逐段接收生成结果；QQ 端仍会按发送策略输出。</small></span>
+                <span><strong>流式传输</strong><small>逐段接收生成结果；聊天软件端仍会按发送策略输出。</small></span>
               </label>
             </section>
 
@@ -365,7 +365,7 @@ onMounted(load)
 
             <section class="preset-section">
               <div class="preset-section-heading"><BrainCircuit :size="18" /><div><h3>模型能力</h3></div></div>
-              <label class="setting-toggle"><input v-model="form.media_inlining" type="checkbox" /><span class="check-control"><Check :size="13" /></span><span><strong>发送图片</strong><small>模型支持时，将 QQ 图片加入消息。</small></span></label>
+              <label class="setting-toggle"><input v-model="form.media_inlining" type="checkbox" /><span class="check-control"><Check :size="13" /></span><span><strong>发送图片</strong><small>模型支持时，将聊天软件收到的图片加入消息。</small></span></label>
               <label class="inline-select"><span><Image :size="17" /><strong>图片质量</strong></span><select v-model="form.image_quality"><option value="auto">自动</option><option value="low">低</option><option value="high">高</option></select></label>
               <label class="setting-toggle"><input v-model="form.show_thoughts" type="checkbox" /><span class="check-control"><Check :size="13" /></span><span><strong>请求思维链</strong><small>向支持推理的模型请求 reasoning 内容。</small></span></label>
               <label class="inline-select"><span><BrainCircuit :size="17" /><strong>推理强度</strong></span><select v-model="form.reasoning_effort"><option value="auto">自动</option><option value="min">最低</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="max">最高</option></select></label>

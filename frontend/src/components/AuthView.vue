@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Eye, EyeOff, KeyRound, LogIn, ShieldCheck, UserRound } from '@lucide/vue'
+import { Eye, EyeOff, KeyRound, LogIn, Moon, ShieldCheck, Sun, UserRound } from '@lucide/vue'
 import { api, json } from '../api'
 import type { AuthStatus } from '../types'
 
@@ -13,10 +13,12 @@ const props = defineProps<{
   setupRequired: boolean
   themeStages: ThemeStage[]
   themeStage: number
+  lightMode: boolean
 }>()
 const emit = defineEmits<{
   authenticated: [status: AuthStatus]
   themeChange: [stage: number]
+  modeChange: []
 }>()
 
 const username = ref('')
@@ -63,12 +65,15 @@ async function submit() {
       <div class="auth-brand">
         <span class="auth-brand-mark"><img src="/catgirl-logo.png" alt="" /></span>
         <div class="auth-brand-copy"><strong>一只猫娘</strong><span>管理控制台</span></div>
+        <button class="icon-button mode-toggle" type="button" :title="lightMode ? '切换为深色' : '切换为亮色'" :aria-label="lightMode ? '切换为深色' : '切换为亮色'" :aria-pressed="lightMode" @click="emit('modeChange')">
+          <Moon v-if="lightMode" :size="17" /><Sun v-else :size="17" />
+        </button>
         <div class="auth-theme-control" :title="`主题色：${currentTheme?.name ?? ''}`">
           <span class="visually-hidden">主题色：{{ currentTheme?.name }}</span>
           <div class="theme-stage-track">
             <span class="theme-stage-line" aria-hidden="true" />
             <span class="theme-stage-dots" aria-hidden="true">
-              <i v-for="(stage, index) in themeStages" :key="stage.name" :style="{ '--stage-left': `${index * 100 / (themeStages.length - 1)}%`, '--stage-color': stage.accent }" />
+              <i v-for="(stage, index) in themeStages" :key="stage.name" :style="{ '--stage-left': `${index * 100 / (themeStages.length - 1)}%`, '--stage-color': index === 7 ? 'var(--stage-ink)' : stage.accent }" />
             </span>
             <input
               class="theme-stage-slider"

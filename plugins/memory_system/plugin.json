@@ -16,7 +16,7 @@
       "lead_character_names": {
         "type": "string",
         "title": "核心角色名称（可选）",
-        "description": "可填写一个或多个，逗号/换行分隔；留空时根据剧情自动识别。也可在 QQ 使用 /记忆核心。",
+        "description": "可填写一个或多个，逗号/换行分隔；留空时根据剧情自动识别。也可在聊天软件中使用 /记忆核心。",
         "format": "textarea",
         "default": ""
       },
@@ -38,7 +38,7 @@
       "auto_analyze": {
         "type": "boolean",
         "title": "自动整理每轮记忆",
-        "description": "模型回复后静默调用当前供应商，不向 QQ 发送分析结果。",
+        "description": "模型回复后静默调用当前供应商，不向聊天软件发送分析结果。",
         "default": true
       },
       "analysis_max_tokens": {

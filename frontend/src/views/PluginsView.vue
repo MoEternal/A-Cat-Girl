@@ -711,6 +711,7 @@ async function load(preferredId?: string) {
   error.value = ''
   try {
     plugins.value = await api<Plugin[]>('/api/plugins')
+    window.dispatchEvent(new CustomEvent('catgirl:plugins-changed', { detail: plugins.value }))
     const target = plugins.value.find((item) => item.id === preferredId)
       ?? plugins.value.find((item) => item.id === selectedId.value)
       ?? plugins.value[0]

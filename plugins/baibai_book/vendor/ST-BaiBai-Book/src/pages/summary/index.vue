@@ -466,7 +466,7 @@ async function submitDataTableImport() {
       dataTableImportName.value,
     );
     dataTableImportText.value = '';
-    toast('记忆已暂存，将在当前角色下一条 QQ 消息时绑定', 'success');
+    toast('记忆已暂存，将在当前角色下一条聊天软件消息时绑定', 'success');
   } catch (error) {
     toast(error instanceof Error ? error.message : String(error), 'error');
   } finally {
@@ -1129,7 +1129,7 @@ provide(SUMMARY_CTX, {
       </div>
     </div>
     <p v-if="dataTableImportStatus?.pending" class="bbs-resummary-hint">
-      {{ dataTableImportStatus.character_name }} · {{ dataTableImportStatus.source_name }} 待下一条 QQ 消息绑定
+      {{ dataTableImportStatus.character_name }} · {{ dataTableImportStatus.source_name }} 待下一条聊天软件消息绑定
       <template v-if="dataTableCounts(dataTableImportStatus)"> · {{ dataTableCounts(dataTableImportStatus) }}</template>
     </p>
     <p v-if="resummaryHint" class="bbs-resummary-hint">{{ resummaryHint }}</p>

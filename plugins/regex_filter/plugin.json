@@ -2,7 +2,7 @@
   "id": "regex_filter",
   "name": "正则",
   "version": "1.0.0",
-  "description": "在发送到 QQ 前按顺序替换文本，支持全局规则和仅对指定角色卡生效的规则。",
+  "description": "在发送到聊天软件前按顺序替换文本，支持全局规则和仅对指定角色卡生效的规则。",
   "entrypoint": "plugin.py",
   "author": "MoEternal",
   "min_app_version": "1.0.0",

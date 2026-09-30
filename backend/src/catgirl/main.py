@@ -9,7 +9,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .action_executor import ActionExecutor
+from .action_executor import ActionExecutor, OutboundUnavailable
 from .api import router
 from .auth import AuthManager, ManagementAuthMiddleware, router as auth_router
 from .chat_runtime import ChatRuntime
@@ -19,6 +19,7 @@ from .database import Database
 from .model_client import OpenAICompatibleClient
 from .media_runtime import MediaReceiver
 from .onebot import OneBotGateway
+from .wechat import WeChatGateway
 from .plugins.manager import PluginManager
 from .runtime_logs import RuntimeLogStore
 from .security import SecretBox
@@ -80,6 +81,16 @@ def create_app(
         allowed_media_roots=[resolved_data_dir, settings.built_in_plugins_dir],
     )
 
+    wechat_gateway = WeChatGateway(database, chat_runtime, action_executor, onebot_gateway, resolved_data_dir)
+
+    async def send_outbound(plugin_id, action):
+        gateway = wechat_gateway if str(action.payload.get("conversation_id", "")).startswith("wechat:") else onebot_gateway
+        if gateway is onebot_gateway and not onebot_gateway.connections:
+            raise OutboundUnavailable("QQ 未连接")
+        return await gateway.send_plugin_action(plugin_id, action)
+
+    action_executor.outbound_sender = send_outbound
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         log_store.install(settings.log_level)
@@ -88,10 +99,12 @@ def create_app(
         await plugin_manager.startup()
         await action_executor.startup()
         await onebot_gateway.startup()
+        await wechat_gateway.startup()
         try:
             yield
         finally:
             await plugin_manager.shutdown()
+            await wechat_gateway.shutdown()
             await onebot_gateway.shutdown()
             await action_executor.shutdown()
             LOGGER.info("A Cat Girl 服务停止")
@@ -99,7 +112,7 @@ def create_app(
 
     app = FastAPI(
         title="A CAT GIRL API",
-        version="1.2.0",
+        version="2.0.0",
         lifespan=lifespan,
     )
     app.state.database = database
@@ -109,6 +122,7 @@ def create_app(
     app.state.action_executor = action_executor
     app.state.chat_runtime = chat_runtime
     app.state.onebot_gateway = onebot_gateway
+    app.state.wechat_gateway = wechat_gateway
     app.state.media_receiver = media_receiver
     app.state.log_store = log_store
     edition = "windows-x64" if FROZEN else "windows-web-x64" if sys.platform == "win32" else "linux" if sys.platform == "linux" else ""

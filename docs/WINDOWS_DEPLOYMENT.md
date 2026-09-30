@@ -30,7 +30,7 @@ C:\ProgramData\Catgirl\
 `- config\
 ```
 
-数据库、`secret.key`、用户安装插件、QQ 收图和配置都位于 `C:\ProgramData\Catgirl`，更新时不得放入版本目录或被覆盖。
+数据库、`secret.key`、用户安装插件、聊天软件收图和配置都位于 `C:\ProgramData\Catgirl`，更新时不得放入版本目录或被覆盖。
 
 ## 版本管理
 

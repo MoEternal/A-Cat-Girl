@@ -17,6 +17,7 @@ from .database import (
     ConfigurationPreset,
     Conversation,
     OneBotConfig,
+    WeChatConfig,
     PresetWorldBook,
     PromptBlock,
     PromptTemplate,
@@ -43,6 +44,8 @@ from .schemas import (
     OneBotConfigOut,
     OneBotConfigUpdate,
     OneBotStatusOut,
+    WeChatConfigUpdate,
+    WeChatStatusOut,
     PreviewMessage,
     PromptBlockCreate,
     PromptBlockOut,
@@ -1901,6 +1904,32 @@ def list_runtime_actions(
     runtime: ChatRuntime = Depends(get_chat_runtime),
 ):
     return runtime.list_actions(limit)
+
+
+@router.get("/wechat/config", response_model=WeChatConfigUpdate)
+def get_wechat_config(request: Request):
+    return request.app.state.wechat_gateway.config()
+
+
+@router.put("/wechat/config", response_model=WeChatConfigUpdate)
+async def update_wechat_config(payload: WeChatConfigUpdate, request: Request,
+                               session: Session = Depends(get_session)):
+    config = session.get(WeChatConfig, 1)
+    if config is None:
+        config = WeChatConfig(id=1)
+        session.add(config)
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(config, key, value)
+    session.commit()
+    session.refresh(config)
+    output = WeChatConfigUpdate.model_validate(config)
+    await request.app.state.wechat_gateway.apply_config_change()
+    return output
+
+
+@router.get("/wechat/status", response_model=WeChatStatusOut)
+def get_wechat_status(request: Request):
+    return request.app.state.wechat_gateway.status()
 
 
 @router.get("/onebot/config", response_model=OneBotConfigOut)

@@ -656,6 +656,54 @@ class RuntimeActionOut(BaseModel):
     updated_at: datetime
 
 
+class WeChatConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    enabled: bool = False
+    host: str = Field(default="127.0.0.1", min_length=1, max_length=253)
+    port: int = Field(default=10086, ge=1, le=65534)
+    private_messages: bool = True
+    group_messages: bool = False
+    private_allowlist: list[str] = Field(default_factory=list, max_length=1000)
+    group_allowlist: list[str] = Field(default_factory=list, max_length=1000)
+    api_timeout_seconds: int = Field(default=15, ge=3, le=120)
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        import ipaddress
+        import re
+
+        value = value.strip()
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", value):
+                raise ValueError("请填写 IP 地址或主机名，不包含协议、端口和路径")
+            return value
+
+    @field_validator("private_allowlist", "group_allowlist")
+    @classmethod
+    def validate_wechat_ids(cls, values: list[str]) -> list[str]:
+        import re
+
+        normalized = list(dict.fromkeys(value.strip() for value in values))
+        if any(not re.fullmatch(r"[A-Za-z0-9_@.-]{1,128}", value) for value in normalized):
+            raise ValueError("请输入有效的微信 wxid 或群 ID")
+        return normalized
+
+
+class WeChatStatusOut(BaseModel):
+    enabled: bool
+    connected: bool
+    self_id: str = ""
+    connected_at: datetime | None = None
+    last_event_at: datetime | None = None
+    pending_actions: int = 0
+    failed_actions: int = 0
+    connection_error: str = ""
+
+
 class OneBotConfigUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

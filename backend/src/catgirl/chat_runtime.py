@@ -1792,7 +1792,7 @@ class ChatRuntime:
                         .where(ChatMessage.conversation_id == conversation.id)
                     ) or 0
                     if message_count:
-                        raise ChatRuntimeError("有消息的 QQ 路由至少保留一份聊天记录")
+                        raise ChatRuntimeError("有消息的聊天软件会话至少保留一份聊天记录")
                     session.delete(conversation)
                     session.commit()
                 else:

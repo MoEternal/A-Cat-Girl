@@ -1,5 +1,212 @@
 import { expect, test } from '@playwright/test'
 
+test('account connection defaults to QQ and saves independent WeChat settings', async ({ page }) => {
+  let settings = { enabled: false, host: '127.0.0.1', port: 10086, private_messages: true, group_messages: false, private_allowlist: [] as string[], group_allowlist: [] as string[], api_timeout_seconds: 15 }
+  await page.route('**/api/wechat/config', async route => {
+    if (route.request().method() === 'PUT') settings = route.request().postDataJSON()
+    await route.fulfill({ json: settings })
+  })
+  await page.route('**/api/wechat/status', route => route.fulfill({ json: {
+    enabled: settings.enabled, connected: false, self_id: '', connected_at: null, last_event_at: null,
+    pending_actions: 0, failed_actions: 0, connection_error: settings.enabled ? '等待 WeChatFerry 服务' : '',
+  } }))
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/#/qq-connection')
+    await page.reload()
+    await expect(page.getByRole('heading', { name: '账号连接', exact: true })).toBeVisible()
+    const selector = page.getByRole('button', { name: /^账号类型：/ })
+    await expect(selector).toHaveText('QQ')
+    await expect(selector).toBeEnabled()
+    await expect(page.getByLabel('反向 WebSocket 监听地址')).toBeVisible()
+    await selector.click()
+    await page.getByRole('menuitemradio', { name: '微信（测试）', exact: true }).click()
+    await expect(selector).toBeEnabled()
+    await expect(page.getByLabel('WeChatFerry 主机地址')).toHaveValue(settings.host)
+    await expect(page.getByLabel('反向 WebSocket 监听地址')).toHaveCount(0)
+    await page.getByLabel('WeChatFerry 主机地址').fill('192.0.2.8')
+    await page.getByLabel('RPC 端口', { exact: true }).fill('12000')
+    const enabled = page.getByRole('checkbox', { name: /启用微信接入/ })
+    if (!await enabled.isChecked()) await page.getByText('启用微信接入', { exact: true }).click()
+    await expect(enabled).toBeChecked()
+    await page.getByPlaceholder('每行一个微信 wxid').fill('wxid_first\nwxid_second')
+    await page.getByRole('button', { name: '保存配置', exact: true }).click()
+    await expect(page.getByText('微信接入配置已保存', { exact: true })).toBeVisible()
+    expect(settings.private_allowlist).toEqual(['wxid_first', 'wxid_second'])
+    await expect(page.getByText('等待 WeChatFerry 服务', { exact: true })).toBeVisible()
+    await selector.click()
+    await page.getByRole('menuitemradio', { name: 'QQ', exact: true }).click()
+    await expect(selector).toBeEnabled()
+    await expect(page.getByLabel('反向 WebSocket 监听地址')).toBeVisible()
+    await selector.click()
+    await page.getByRole('menuitemradio', { name: '微信（测试）', exact: true }).click()
+    await expect(page.getByLabel('RPC 端口', { exact: true })).toHaveValue('12000')
+    await expectNoHorizontalOverflow(page)
+  }
+})
+
+test('background pictures persist, replace safely and reset to the aurora', async ({ page }) => {
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/')
+    const image = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 3200
+      canvas.height = 1200
+      const context = canvas.getContext('2d')!
+      context.fillStyle = '#387bac'
+      context.fillRect(0, 0, 1600, 1200)
+      context.fillStyle = '#af6d82'
+      context.fillRect(1600, 0, 1600, 1200)
+      const first = canvas.toDataURL('image/png').split(',')[1]!
+      context.fillStyle = '#62875e'
+      context.fillRect(0, 0, 3200, 1200)
+      return [first, canvas.toDataURL('image/png').split(',')[1]!]
+    })
+    await page.getByRole('button', { name: '自定义背景', exact: true }).click()
+    const chooser = page.getByLabel('选择背景图片', { exact: true })
+    await chooser.setInputFiles({ name: 'background.png', mimeType: 'image/png', buffer: Buffer.from(image[0]!, 'base64') })
+    await expect(page.locator('.ambient-background')).toHaveClass(/custom/)
+    const saved = await page.evaluate(() => localStorage.getItem('catgirl.console.background.v1'))
+    expect(saved).toMatch(/^data:image\/webp;base64,/)
+    expect(await page.evaluate(async () => {
+      const image = new Image()
+      image.src = localStorage.getItem('catgirl.console.background.v1')!
+      await image.decode()
+      return image.width
+    })).toBe(2560)
+    await page.reload()
+    await expect(page.locator('.ambient-background')).toHaveClass(/custom/)
+    await page.locator('.mode-toggle').click()
+    expect(await page.evaluate(() => localStorage.getItem('catgirl.console.background.v1'))).toBe(saved)
+    await page.getByRole('button', { name: '自定义背景', exact: true }).click()
+    await chooser.setInputFiles({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('invalid image') })
+    await expect(page.getByRole('alert')).toHaveText('图片未能读取或保存，请换一张图片重试。')
+    expect(await page.evaluate(() => localStorage.getItem('catgirl.console.background.v1'))).toBe(saved)
+    await page.evaluate(() => {
+      const original = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key, value) {
+        Storage.prototype.setItem = original
+        if (key === 'catgirl.console.background.v1') throw new DOMException('Full', 'QuotaExceededError')
+        return original.call(this, key, value)
+      }
+    })
+    await chooser.setInputFiles({ name: 'replacement.png', mimeType: 'image/png', buffer: Buffer.from(image[1]!, 'base64') })
+    await expect(page.getByRole('alert')).toHaveText('图片未能读取或保存，请换一张图片重试。')
+    expect(await page.evaluate(() => localStorage.getItem('catgirl.console.background.v1'))).toBe(saved)
+    await chooser.setInputFiles({ name: 'replacement.png', mimeType: 'image/png', buffer: Buffer.from(image[1]!, 'base64') })
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(previous => localStorage.getItem('catgirl.console.background.v1') !== previous, saved)).toBe(true)
+    await expectNoHorizontalOverflow(page)
+    await page.getByRole('button', { name: '恢复极光背景', exact: true }).click()
+    await expect(page.locator('.ambient-background')).not.toHaveClass(/custom/)
+    await page.reload()
+    expect(await page.evaluate(() => localStorage.getItem('catgirl.console.background.v1'))).toBeNull()
+    await expect(page.locator('.ambient-background')).not.toHaveClass(/custom/)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    expect(await page.locator('.ambient-background').evaluate(element => getComputedStyle(element, '::before').animationName)).toBe('none')
+  }
+})
+
+for (const width of [1440, 390]) {
+  test(`glass workspace preserves eight colors and both modes at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/')
+    const slider = page.locator('.theme-stage-slider')
+    await expect(slider).toHaveAttribute('max', '7')
+    const names = ['红色', '橙色', '金色', '绿色', '青色', '蓝色', '紫色', '黑／白']
+    for (const mode of ['dark', 'light']) {
+      if (mode === 'light') await page.getByRole('button', { name: '切换为亮色', exact: true }).click()
+      await expect(page.locator('html')).toHaveAttribute('data-theme', mode)
+      for (let stage = 0; stage < names.length; stage++) {
+        await slider.fill(String(stage))
+        await expect(slider).toHaveAttribute('aria-label', `主题色：${names[stage]}`)
+      }
+      await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--accent')))
+        .toBe(mode === 'dark' ? '#f0f0f0' : '#18181a')
+      await expect(page.locator('.app-shell')).toHaveCSS('backdrop-filter', 'blur(6px)')
+      await expectNoHorizontalOverflow(page)
+      await page.reload()
+      await expect(page.locator('html')).toHaveAttribute('data-theme', mode)
+      await expect(slider).toHaveValue('7')
+    }
+    await page.getByRole('button', { name: '切换为深色', exact: true }).click()
+    await slider.fill('1')
+    await page.reload()
+    await expect(slider).toHaveValue('1')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  })
+}
+
+test('login shares the saved mode and monochrome color with the workspace', async ({ page }) => {
+  await page.route('**/api/auth/status', route => route.fulfill({ json: {
+    authenticated: false, setup_required: false, username: '',
+  } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '切换为亮色', exact: true }).click()
+  await page.locator('.theme-stage-slider').fill('7')
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await expect(page.locator('.theme-stage-slider')).toHaveValue('7')
+  await expect(page.locator('.auth-panel')).toHaveCSS('backdrop-filter', 'blur(6px)')
+  await page.route('**/api/auth/login', route => route.fulfill({ json: {
+    authenticated: true, setup_required: false, username: 'test',
+  } }))
+  await page.getByLabel('用户名', { exact: true }).fill('test')
+  await page.getByLabel('密码', { exact: true }).fill('test-password')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.locator('.app-shell')).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await expect(page.locator('.theme-stage-slider')).toHaveValue('7')
+})
+
+test('BaiBai Book starts when enabled after login and stops when disabled', async ({ page, request }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(String(error)))
+  await page.route('https://raw.githubusercontent.com/baibai-git/ST-BaiBai-Book/**', route =>
+    route.fulfill({ json: { version: '1.2.7' } }))
+  const plugins = await (await request.get('/api/plugins')).json()
+  const original = plugins.find((item: { id: string }) => item.id === 'baibai_book')
+  expect((await request.put('/api/plugins/baibai_book', { data: { enabled: false } })).ok()).toBeTruthy()
+  let bootstraps = 0
+  let syncs = 0
+  page.on('response', response => {
+    if (!response.ok()) return
+    if (response.url().endsWith('/baibai_book/admin-actions/bootstrap')) bootstraps++
+    if (response.url().endsWith('/baibai_book/admin-actions/sync')) syncs++
+  })
+  try {
+    await page.goto('/#/plugins')
+    await page.locator('.plugin-list .plugin-row').filter({ hasText: '柏宝书' }).click()
+    const frame = page.locator('iframe[title="柏宝书"]')
+    await expect(frame).toHaveCount(0)
+    for (let activation = 1; activation <= 2; activation++) {
+      const previousSyncs = syncs
+      await page.getByRole('button', { name: '启用', exact: true }).click()
+      await expect(frame).toHaveCount(1)
+      await expect(frame).not.toHaveClass(/visible/)
+      await expect.poll(() => bootstraps).toBe(activation)
+      await expect.poll(() => syncs).toBeGreaterThan(previousSyncs)
+      await page.getByRole('button', { name: '打开柏宝书', exact: true }).click()
+      await expect(page.frameLocator('iframe[title="柏宝书"]').getByRole('dialog', { name: '柏宝书' })).toBeVisible()
+      await page.evaluate(() => document.querySelector<HTMLButtonElement>('.baibai-host-backdrop')?.click())
+      await expect(frame).not.toHaveClass(/visible/)
+      const afterClose = syncs
+      await expect.poll(() => syncs).toBeGreaterThan(afterClose)
+      await page.getByRole('link', { name: '配置总览', exact: true }).click()
+      await page.getByRole('link', { name: '插件', exact: true }).click()
+      await page.locator('.plugin-list .plugin-row').filter({ hasText: '柏宝书' }).click()
+      expect(bootstraps).toBe(activation)
+      await page.getByRole('button', { name: '停用', exact: true }).click()
+      await expect(frame).toHaveCount(0)
+      await expect(page.locator('.baibai-host-backdrop')).toHaveCount(0)
+    }
+    expect(errors).toEqual([])
+  } finally {
+    await request.put('/api/plugins/baibai_book', { data: { enabled: original.enabled } })
+  }
+})
+
 for (const width of [1440, 390]) {
   test(`BaiBai Book attribution, order and cached settings at ${width}px`, async ({ page, request }, testInfo) => {
     const errors: string[] = []
@@ -710,8 +917,8 @@ test('desktop management pages render and remain usable', async ({ page, request
   await expectNoHorizontalOverflow(page)
   await page.screenshot({ path: 'test-results/plugins-desktop.png', fullPage: true })
 
-  await page.getByRole('link', { name: 'QQ连接', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'QQ连接', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: '账号连接', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '账号连接', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: '连接状态' })).toBeVisible()
   await expect(page.getByText('反向 WebSocket 监听地址', { exact: true })).toBeVisible()
   const reverseAddress = page.getByLabel('反向 WebSocket 监听地址')
@@ -932,7 +1139,7 @@ test('mobile plugin manager keeps settings and navigation usable', async ({ page
 test('mobile QQ connection settings use a two-row navigation without overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/#/qq-connection')
-  await expect(page.getByRole('heading', { name: 'QQ连接', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '账号连接', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: '连接状态' })).toBeVisible()
   await expect(page.getByText('反向 WebSocket 监听地址', { exact: true })).toBeVisible()
   await expect(page.locator('.main-nav a')).toHaveCount(10)

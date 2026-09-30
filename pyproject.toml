@@ -1,6 +1,6 @@
 [project]
 name = "catgirl"
-version = "1.2.0"
+version = "2.0.0"
 description = "AI interaction management platform"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -10,10 +10,12 @@ dependencies = [
     "httpx>=0.28,<1",
     "pillow>=11,<13",
     "pydantic-settings>=2.7,<3",
+    "pynng>=0.8,<1",
     "regex>=2026.7,<2027",
     "sqlalchemy>=2.0,<3",
     "tiktoken>=0.9,<1",
     "uvicorn[standard]>=0.34,<1",
+    "wcferry>=39.5.2,<40",
 ]
 
 [project.optional-dependencies]

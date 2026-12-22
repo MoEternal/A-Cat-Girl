@@ -27,6 +27,7 @@ const wechatStatus = ref<WeChatStatus | null>(null)
 const wechatForm = reactive({
   enabled: false, host: '127.0.0.1', port: 10086,
   private_messages: true, group_messages: false,
+  super_admin_ids: '', faults_admin_only: false,
   private_allowlist: '', group_allowlist: '', api_timeout_seconds: 15,
 })
 const status = ref<OneBotStatus | null>(null)
@@ -44,9 +45,11 @@ const form = reactive({
   access_token: '',
   private_messages: true,
   group_messages: false,
+  super_admin_ids: '',
+  faults_admin_only: false,
   private_allowlist: '',
   group_allowlist: '',
-  api_timeout_seconds: 15,
+  api_timeout_seconds: 60,
 })
 
 const defaultReverseUrl = computed(() => {
@@ -70,6 +73,8 @@ function applyConfig(value: OneBotConfig) {
     access_token: '',
     private_messages: value.private_messages,
     group_messages: value.group_messages,
+    super_admin_ids: value.super_admin_ids.join(';'),
+    faults_admin_only: value.faults_admin_only,
     private_allowlist: value.private_allowlist.join('\n'),
     group_allowlist: value.group_allowlist.join('\n'),
     api_timeout_seconds: value.api_timeout_seconds,
@@ -108,6 +113,7 @@ async function load() {
         api<WeChatConfig>('/api/wechat/config'), api<WeChatStatus>('/api/wechat/status'),
       ])
       Object.assign(wechatForm, loadedConfig, {
+        super_admin_ids: (loadedConfig.super_admin_ids ?? []).join(';'),
         private_allowlist: loadedConfig.private_allowlist.join('\n'),
         group_allowlist: loadedConfig.group_allowlist.join('\n'),
       })
@@ -146,18 +152,27 @@ async function save() {
   error.value = ''
   notice.value = ''
   try {
+    const current = platform.value === 'wechat' ? wechatForm : form
+    const admins = [...new Set(current.super_admin_ids.split(/[;；]/).map(id => id.trim()).filter(Boolean))]
+    if (current.faults_admin_only && !admins.length) throw new Error('请至少填写一个超级管理员ID')
     if (platform.value === 'wechat') {
+      if (admins.some(id => !/^[A-Za-z0-9_.-]{1,128}$/.test(id))) throw new Error('请填写个人微信号或 wxid')
       await api<WeChatConfig>('/api/wechat/config', json('PUT', {
         ...wechatForm,
+        super_admin_ids: admins,
         private_allowlist: parseIds(wechatForm.private_allowlist),
         group_allowlist: parseIds(wechatForm.group_allowlist),
       }))
       await refreshStatus()
+      wechatForm.super_admin_ids = admins.join(';')
       notice.value = '微信接入配置已保存'
       return
     }
+    if (admins.some(id => !/^\d{1,40}$/.test(id))) throw new Error('超级管理员 QQ 号只能包含数字')
     const payload: Record<string, unknown> = {
       enabled: form.enabled,
+      super_admin_ids: admins,
+      faults_admin_only: form.faults_admin_only,
       connection_mode: form.connection_mode,
       reverse_ws_url: form.reverse_ws_url,
       forward_ws_url: form.forward_ws_url,
@@ -288,6 +303,14 @@ onUnmounted(() => {
             <input v-model.number="form.api_timeout_seconds" type="number" min="3" max="120" />
           </label>
           <label class="field">
+            <span>超级管理员ID <small>（QQ/微信号，分号可填入多个）</small></span>
+            <input v-model.trim="form.super_admin_ids" placeholder="QQ 号，用分号分隔" />
+          </label>
+          <label class="setting-toggle qq-setting-toggle">
+            <input v-model="form.faults_admin_only" type="checkbox" /><span class="check-control"><Check :size="13" /></span>
+            <span><strong>故障消息仅私聊发送至超级管理员</strong><small>包括 API 报错、故障转移和柏宝书拦截提示。</small></span>
+          </label>
+          <label class="field">
             <span>私聊允许名单 <small>留空表示全部</small></span>
             <textarea v-model="form.private_allowlist" rows="6" placeholder="每行一个 QQ 号" />
           </label>
@@ -339,6 +362,14 @@ onUnmounted(() => {
             <span><strong>处理群聊消息</strong><small>响应允许群中的全部文本和图片消息。</small></span>
           </label>
           <label class="field"><span>调用超时（秒）</span><input v-model.number="wechatForm.api_timeout_seconds" type="number" min="3" max="120" /></label>
+          <label class="field">
+            <span>超级管理员ID <small>（QQ/微信号，分号可填入多个）</small></span>
+            <input v-model.trim="wechatForm.super_admin_ids" placeholder="微信号或 wxid，用分号分隔" />
+          </label>
+          <label class="setting-toggle qq-setting-toggle">
+            <input v-model="wechatForm.faults_admin_only" type="checkbox" /><span class="check-control"><Check :size="13" /></span>
+            <span><strong>故障消息仅私聊发送至超级管理员</strong><small>包括 API 报错、故障转移和柏宝书拦截提示。</small></span>
+          </label>
           <label class="field"><span>私聊允许名单 <small>留空表示全部</small></span><textarea v-model="wechatForm.private_allowlist" rows="6" placeholder="每行一个微信 wxid" /></label>
           <label class="field"><span>群聊允许名单 <small>留空表示全部</small></span><textarea v-model="wechatForm.group_allowlist" rows="6" placeholder="每行一个群 ID，如 123456@chatroom" /></label>
         </div>

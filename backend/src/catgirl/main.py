@@ -112,7 +112,7 @@ def create_app(
 
     app = FastAPI(
         title="A CAT GIRL API",
-        version="2.0.0",
+        version=__version__,
         lifespan=lifespan,
     )
     app.state.database = database

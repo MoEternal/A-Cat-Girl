@@ -28,12 +28,6 @@ export interface ApiChannel {
   timeoutSec: number;
   /** 流式传输(默认关);开启后按 SSE 增量拼接 */
   stream: boolean;
-  /**
-   * 发送预填充(默认开)。摘要/批量请求末尾带一条 assistant 预填充消息,引导模型从思维链续写、
-   * 并压制拒答。Claude 等原生支持预填充的后端收益明显;若端点要求「最后一条必须是 user」
-   * 或为纯 OpenAI 端点(预填充不被续写、形同浪费),可关掉——关掉只是不发那条尾 assistant,
-   * 思维链引导仍由 system 检查清单承担,不影响功能。 */
-  prefill: boolean;
   /** 排除参数:这些字段名会在构造请求体时从 body 中删除,
    *  用于规避不接受某些参数(如 temperature/max_tokens)的兼容端点报错。 */
   excludeParams: string[];
@@ -54,6 +48,25 @@ export interface ApiChannel {
 }
 
 export type TaskType = 'summary' | 'resummary';
+
+/** 请求组装方式:independent=插件自拼提示词;current-preset/named-preset=借 ST 预设组装(需酒馆助手)。 */
+export type PresetMode = 'independent' | 'current-preset' | 'named-preset';
+
+export interface PresetModePref {
+  mode: PresetMode;
+  presetName: string;
+}
+
+/**
+ * 跨「柏宝」插件共享的 API 预设模式配置(镜像;真身在 extensionSettings['baibai_api_preset_settings'])。
+ * 协议与字段同柏宝绘;独立建仓而不塞进渠道对象,是为了不被旧版兄弟插件 normalizeChannel 洗掉未知字段。
+ */
+export interface SharedApiPresetSettings {
+  /** 「跟随主 API」时的预设模式 */
+  mainApi: PresetModePref;
+  /** 各副 API 渠道的预设模式(key = channelId;仅存非 independent 项) */
+  channels: Record<string, PresetModePref>;
+}
 
 /** 自定义提示词:空串表示沿用 prompts.ts 内置模板,非空则整体覆盖该任务的模板。 */
 export interface CustomPrompts {
@@ -125,8 +138,6 @@ export interface VectorSettings {
   rerank: VectorEndpoint;
   /** 查询重写端点;url 留空复用 embedding */
   queryRewrite: VectorEndpoint;
-  /** 查询重写请求是否置顶注入破限提示词(system;取自「自定义提示词 · 破限」,留空则用内置默认)。默认关。 */
-  queryRewriteJailbreak: boolean;
   /** 查询重写单次最大输出 token(三角色里仅它生成文本;够放 INTENT + 多条 Q 即可,偏小会截断)。默认 8192。 */
   queryRewriteMaxTokens: number;
   /** 召回参数(候选数/阈值/条数) */
@@ -171,16 +182,22 @@ export type Verbosity = 'detailed' | 'concise';
 export interface InjectionSections {
   /** 眼下局势(sceneFocus 互动局势卡) */
   sceneFocus: boolean;
-  /** 主角生活细节(仅控制注入;记录始终开启,无开关——不注入时记多少都不影响正文) */
+  /** 主角及主要角色的生活细节(仅控制注入;记录始终开启,无开关——不注入时记多少都不影响正文) */
   lifeDetails: boolean;
   /** 主角当前状态(性别/年龄/外貌/着装/状态) */
   protagonist: boolean;
   /** NPC 名册(依赖场景信息) */
   npcs: boolean;
+  /** NPC 名册内的五档好感估计(内心好感/外在态度/说明);关闭后名册照发,只是不附带好感。
+   *  适合角色卡自带好感系统、不想两套并行的场合。仅控制注入,记录与页面展示始终开启。 */
+  npcAffinity: boolean;
   /** 物品清单(依赖场景信息) */
   items: boolean;
   /** 场景信息(当前地点+祖先链+其他已知地点);关闭后 NPC/物品随之不注入 */
   scenes: boolean;
+  /** 角色对主角的了解清单。与其他项不同,它同时管「记录」:关掉就连副 API 的规则一起省掉(零 token),已有清单保留。
+   *  不依赖场景注入——在场判定读的是记忆数据,不是注入文本。 */
+  knowledge: boolean;
 }
 
 export interface ApiSettings {
@@ -197,6 +214,8 @@ export interface ApiSettings {
   channels: ApiChannel[];
   /** 各任务指派的渠道 id */
   assignments: Record<TaskType, string>;
+  /** API 预设模式(镜像共享存储,与柏宝绘共用) */
+  apiPresets: SharedApiPresetSettings;
   /** 自动摘要开关。开启即一并启用:自动隐藏、正文时间标签、积压拦截(不再各自独立开关)。 */
   autoSummaryEnabled: boolean;
   /**
@@ -272,6 +291,44 @@ const SHARED_EXCLUDES_KEY = 'baibai_exclude_settings';
 const SHARED_EXCLUDES_EVENT = 'st-baibai-exclude-settings:changed';
 const SHARED_EXCLUDES_SCHEMA_VERSION = 1;
 
+/* —— API 预设模式共享存储:与柏宝绘同键同协议(revision + 广播事件),消费者模式 —— */
+const SHARED_API_PRESETS_KEY = 'baibai_api_preset_settings';
+const SHARED_API_PRESETS_EVENT = 'st-baibai-api-preset-settings:changed';
+const SHARED_API_PRESETS_SCHEMA_VERSION = 1;
+
+interface SharedApiPresetsStore extends SharedApiPresetSettings {
+  schemaVersion: number;
+  revision: number;
+}
+
+function apiPresetsDefaults(): SharedApiPresetSettings {
+  return { mainApi: { mode: 'independent', presetName: '' }, channels: {} };
+}
+
+function normalizePresetModePref(raw: unknown): PresetModePref {
+  const r = raw && typeof raw === 'object' ? (raw as Partial<PresetModePref>) : {};
+  const mode: PresetMode = r.mode === 'current-preset' || r.mode === 'named-preset' ? r.mode : 'independent';
+  return {
+    mode,
+    presetName: mode === 'named-preset' && typeof r.presetName === 'string' ? r.presetName : '',
+  };
+}
+
+export function normalizeApiPresets(raw: unknown): SharedApiPresetSettings {
+  const r = raw && typeof raw === 'object' ? (raw as Partial<SharedApiPresetSettings>) : {};
+  const mainApi = normalizePresetModePref(r.mainApi);
+  const channels: Record<string, PresetModePref> = {};
+  if (r.channels && typeof r.channels === 'object') {
+    for (const [id, prefs] of Object.entries(r.channels)) {
+      if (!id) continue;
+      const normalized = normalizePresetModePref(prefs);
+      if (normalized.mode === 'independent') continue;
+      channels[id] = normalized;
+    }
+  }
+  return { mainApi, channels };
+}
+
 interface SharedChannelsStore {
   schemaVersion: number;
   revision: number;
@@ -332,7 +389,6 @@ function defaults(): ApiSettings {
       embedding: { url: 'https://api.siliconflow.cn/v1', key: '', model: 'Qwen/Qwen3-Embedding-8B', timeoutSec: 10, retries: 1 },
       rerank: { url: '', key: '', model: 'Qwen/Qwen3-Reranker-4B', timeoutSec: 20, retries: 1 },
       queryRewrite: { url: '', key: '', model: 'Qwen/Qwen3.5-27B', timeoutSec: 90, retries: 1 },
-      queryRewriteJailbreak: false,
       queryRewriteMaxTokens: 8192,
       recall: {
         injectionDepth: DEFAULT_RECALL_INJECTION_DEPTH,
@@ -346,9 +402,10 @@ function defaults(): ApiSettings {
     },
     channels: [],
     assignments: { summary: '', resummary: '' },
+    apiPresets: apiPresetsDefaults(),
     autoSummaryEnabled: true,
     summaryOnlyMode: false,
-    injection: { sceneFocus: true, lifeDetails: true, protagonist: true, npcs: true, items: true, scenes: true },
+    injection: { sceneFocus: true, lifeDetails: true, protagonist: true, npcs: true, npcAffinity: true, items: true, scenes: true, knowledge: true },
     keepRecent: 3,
     excludedChars: [],
     excludedWorldNames: [],
@@ -424,8 +481,10 @@ function normalize(raw: unknown): ApiSettings {
     lifeDetails: typeof ri.lifeDetails === 'boolean' ? ri.lifeDetails : true,
     protagonist: typeof ri.protagonist === 'boolean' ? ri.protagonist : true,
     npcs: typeof ri.npcs === 'boolean' ? ri.npcs : true,
+    npcAffinity: typeof ri.npcAffinity === 'boolean' ? ri.npcAffinity : true,
     items: typeof ri.items === 'boolean' ? ri.items : true,
     scenes: typeof ri.scenes === 'boolean' ? ri.scenes : true,
+    knowledge: typeof ri.knowledge === 'boolean' ? ri.knowledge : true,
   };
   // vector 同为嵌套对象(且内含子对象),逐层兜底,老数据缺字段时回退默认。
   // 注:旧结构曾有 vector.channels + {channel,model};扁平化后弃用,逐角色按 url/key/model 兜底,
@@ -446,9 +505,6 @@ function normalize(raw: unknown): ApiSettings {
     Number.isFinite(merged.vector.recall.minAiFloors) && merged.vector.recall.minAiFloors >= 0
       ? Math.floor(merged.vector.recall.minAiFloors)
       : 0;
-  // 查询重写破限开关:布尔,缺失(老数据无此键)回退 false(默认不注入)
-  merged.vector.queryRewriteJailbreak =
-    typeof merged.vector.queryRewriteJailbreak === 'boolean' ? merged.vector.queryRewriteJailbreak : false;
   // 查询重写最大输出 token:正整数,下限 256(太小会截断 INTENT/Q),缺失/非法回退默认 8192
   merged.vector.queryRewriteMaxTokens =
     Number.isFinite(merged.vector.queryRewriteMaxTokens) && merged.vector.queryRewriteMaxTokens >= 256
@@ -510,6 +566,7 @@ function normalize(raw: unknown): ApiSettings {
     }
   }
   merged.varsTemplateByChar = byChar;
+  merged.apiPresets = normalizeApiPresets((raw as Partial<ApiSettings>).apiPresets);
   return merged;
 }
 
@@ -565,7 +622,6 @@ function normalizeChannel(c: Partial<ApiChannel>): ApiChannel {
         ? Math.floor(c.timeoutSec)
         : 180,
     stream: typeof c.stream === 'boolean' ? c.stream : false,
-    prefill: typeof c.prefill === 'boolean' ? c.prefill : true, // 后加字段:老数据默认开(保持原行为)
     excludeParams: Array.isArray(c.excludeParams)
       ? c.excludeParams.filter((x): x is string => typeof x === 'string')
       : [],
@@ -585,6 +641,9 @@ let sharedChannelsListenerBound = false;
 let sharedExcludesFingerprint = '';
 let sharedExcludesRevision = 0;
 let sharedExcludesListenerBound = false;
+let sharedApiPresetsFingerprint = '';
+let sharedApiPresetsRevision = 0;
+let sharedApiPresetsListenerBound = false;
 
 // hydrate 完成后要通知的订阅者(如 ui.ts:settings 就绪后才能拿到同步过来的主题/导航位置)。
 // 若订阅时已就绪则立刻回调,避免错过时序。
@@ -602,6 +661,7 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.vector = src.vector;
   target.channels = src.channels;
   target.assignments = src.assignments;
+  target.apiPresets = src.apiPresets;
   target.autoSummaryEnabled = src.autoSummaryEnabled;
   target.summaryOnlyMode = src.summaryOnlyMode;
   target.injection = src.injection;
@@ -677,6 +737,10 @@ function applySharedChannels(store: SharedChannelsStore): void {
   if (apiSettings.assignments.resummary && !ids.has(apiSettings.assignments.resummary)) {
     apiSettings.assignments.resummary = '';
   }
+  // 渠道被删 → 其预设模式配置随之作废(与柏宝绘同步清理,避免同 id 复用时继承旧配置)
+  for (const id of Object.keys(apiSettings.apiPresets.channels)) {
+    if (!ids.has(id)) delete apiSettings.apiPresets.channels[id];
+  }
 }
 
 function bindSharedChannelsListener(): void {
@@ -701,6 +765,97 @@ function hydrateSharedChannels(legacyChannels: ApiChannel[]): void {
     writeSharedChannels(false);
   }
   bindSharedChannelsListener();
+}
+
+/* ============ API 预设模式共享存储(与柏宝绘共用,协议与渠道/排除名单同构) ============ */
+
+function apiPresetsFingerprint(presets: SharedApiPresetSettings): string {
+  const normalized = normalizeApiPresets(presets);
+  // channels 键序随增删变化,排序后再比,免得同内容被当成变更反复写
+  const sortedChannels: Record<string, PresetModePref> = {};
+  for (const key of Object.keys(normalized.channels).sort()) sortedChannels[key] = normalized.channels[key];
+  return JSON.stringify({ mainApi: normalized.mainApi, channels: sortedChannels });
+}
+
+function apiPresetsHasUserData(presets: SharedApiPresetSettings): boolean {
+  return presets.mainApi.mode !== 'independent' || Object.keys(presets.channels).length > 0;
+}
+
+function readSharedApiPresets(raw: unknown): SharedApiPresetsStore | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const store = raw as Partial<SharedApiPresetsStore>;
+  if (!store.mainApi && !store.channels) return null;
+  return {
+    schemaVersion: SHARED_API_PRESETS_SCHEMA_VERSION,
+    revision:
+      typeof store.revision === 'number' && Number.isFinite(store.revision)
+        ? Math.max(0, Math.floor(store.revision))
+        : 0,
+    ...normalizeApiPresets(store),
+  };
+}
+
+function writeSharedApiPresets(dispatch = true): void {
+  const ctx = getContext();
+  if (!ctx?.extensionSettings) return;
+  sharedApiPresetsRevision += 1;
+  const store: SharedApiPresetsStore = {
+    schemaVersion: SHARED_API_PRESETS_SCHEMA_VERSION,
+    revision: sharedApiPresetsRevision,
+    ...normalizeApiPresets(apiSettings.apiPresets),
+  };
+  ctx.extensionSettings[SHARED_API_PRESETS_KEY] = store;
+  sharedApiPresetsFingerprint = apiPresetsFingerprint(store);
+  ctx.saveSettingsDebounced?.();
+  if (dispatch) {
+    window.dispatchEvent(
+      new CustomEvent(SHARED_API_PRESETS_EVENT, {
+        detail: { revision: store.revision, source: 'ST-BaiBai-Book' },
+      }),
+    );
+  }
+}
+
+function applySharedApiPresets(store: SharedApiPresetsStore): void {
+  const fingerprint = apiPresetsFingerprint(store);
+  sharedApiPresetsRevision = Math.max(sharedApiPresetsRevision, store.revision);
+  if (fingerprint === sharedApiPresetsFingerprint) return;
+  apiSettings.apiPresets = {
+    mainApi: { ...store.mainApi },
+    channels: JSON.parse(JSON.stringify(store.channels)) as Record<string, PresetModePref>,
+  };
+  sharedApiPresetsFingerprint = fingerprint;
+}
+
+function bindSharedApiPresetsListener(): void {
+  if (sharedApiPresetsListenerBound) return;
+  sharedApiPresetsListenerBound = true;
+  window.addEventListener(SHARED_API_PRESETS_EVENT, () => {
+    const ctx = getContext();
+    const store = readSharedApiPresets(ctx?.extensionSettings?.[SHARED_API_PRESETS_KEY]);
+    if (store) applySharedApiPresets(store);
+  });
+}
+
+/**
+ * 消费者模式接管:共享存储在 → 领养;不在且本插件有非默认配置 → 以自身为种子建仓;
+ * 全默认 → 不建仓(不占位)。须在渠道接管之后调用,才能按有效渠道 id 清残留。
+ */
+function hydrateSharedApiPresets(): void {
+  const ctx = getContext();
+  if (!ctx?.extensionSettings) return;
+  const stored = readSharedApiPresets(ctx.extensionSettings[SHARED_API_PRESETS_KEY]);
+  if (stored) {
+    applySharedApiPresets(stored);
+  } else {
+    sharedApiPresetsFingerprint = apiPresetsFingerprint(apiSettings.apiPresets);
+    if (apiPresetsHasUserData(apiSettings.apiPresets)) writeSharedApiPresets(false);
+  }
+  const validChannelIds = new Set(apiSettings.channels.map(channel => channel.id));
+  for (const id of Object.keys(apiSettings.apiPresets.channels)) {
+    if (!validChannelIds.has(id)) delete apiSettings.apiPresets.channels[id];
+  }
+  bindSharedApiPresetsListener();
 }
 
 /* ============ 排除设置共享存储(与柏宝绘共用,协议与渠道完全同构) ============ */
@@ -839,6 +994,7 @@ function persist(): void {
   // 排除名单有改动 → 同步写共享存储并广播(指纹比对防回环)
   const exFingerprint = excludesFingerprint(apiSettings);
   if (exFingerprint !== sharedExcludesFingerprint) writeSharedExcludes();
+  if (apiPresetsFingerprint(apiSettings.apiPresets) !== sharedApiPresetsFingerprint) writeSharedApiPresets();
   ctx.saveSettingsDebounced?.();
 }
 
@@ -890,6 +1046,7 @@ export function hydrateSettings(): void {
   }
 
   hydrateSharedChannels(apiSettings.channels);
+  hydrateSharedApiPresets();
 
   // 播种内置默认条目名规则:仅当从未发放过(老用户/新用户首次)才补进列表,并置标记 + 落盘。
   // 只发一次——用户之后删空也不会被反复塞回。追加而非覆盖,不动用户已有的自定义规则。
@@ -937,7 +1094,6 @@ export function newChannel(): ApiChannel {
     maxTokens: 65535,
     timeoutSec: 180,
     stream: false,
-    prefill: true,
     excludeParams: [],
     reasoningEffort: '',
   };

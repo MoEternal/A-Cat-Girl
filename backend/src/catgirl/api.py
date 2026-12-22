@@ -150,6 +150,8 @@ def onebot_config_out(config: OneBotConfig, secret_box: SecretBox) -> OneBotConf
         group_messages=config.group_messages,
         private_allowlist=config.private_allowlist or [],
         group_allowlist=config.group_allowlist or [],
+        super_admin_ids=config.super_admin_ids or [],
+        faults_admin_only=config.faults_admin_only,
         api_timeout_seconds=config.api_timeout_seconds,
         created_at=config.created_at,
         updated_at=config.updated_at,
@@ -175,6 +177,7 @@ def provider_out(provider: Provider, secret_box: SecretBox) -> ProviderOut:
         api_key_configured=bool(provider.api_key_encrypted),
         api_key_masked=secret_box.masked(provider.api_key_encrypted),
         priority=provider.priority,
+        timeout_seconds=provider.timeout_seconds,
         enabled=provider.enabled,
         is_active=provider.is_active,
         created_at=provider.created_at,
@@ -308,6 +311,7 @@ def create_provider(
         model=payload.model.strip(),
         api_key_encrypted=secret_box.encrypt(payload.api_key.strip()),
         priority=payload.priority or next_provider_priority(session),
+        timeout_seconds=payload.timeout_seconds,
         enabled=payload.enabled,
         is_active=not has_provider,
     )
@@ -373,6 +377,7 @@ def export_provider(
         "model": provider.model,
         "api_key": secret_box.decrypt(provider.api_key_encrypted),
         "priority": provider.priority,
+        "timeout_seconds": provider.timeout_seconds,
         "enabled": provider.enabled,
     }
 
@@ -1920,6 +1925,8 @@ async def update_wechat_config(payload: WeChatConfigUpdate, request: Request,
         session.add(config)
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(config, key, value)
+    if config.faults_admin_only and not config.super_admin_ids:
+        raise HTTPException(status_code=400, detail="请至少填写一个超级管理员ID")
     session.commit()
     session.refresh(config)
     output = WeChatConfigUpdate.model_validate(config)
@@ -1969,6 +1976,8 @@ async def update_onebot_config(
     )
     if token_changed:
         config.access_token_encrypted = secret_box.encrypt((payload.access_token or "").strip())
+    if config.faults_admin_only and not config.super_admin_ids:
+        raise HTTPException(status_code=400, detail="请至少填写一个超级管理员ID")
     if config.enabled and config.connection_mode == "forward" and not config.forward_ws_url:
         raise HTTPException(status_code=400, detail="启用正向 WebSocket 前必须填写 NapCat WebSocket 地址")
     session.commit()

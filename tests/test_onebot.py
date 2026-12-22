@@ -4,6 +4,7 @@ import asyncio
 import concurrent.futures
 import json
 import socket
+import sqlite3
 import time
 from datetime import timedelta
 from io import BytesIO
@@ -186,10 +187,32 @@ class FakeForwardConnector:
         return FakeForwardContext(socket)
 
 
+@pytest.mark.parametrize(("previous", "expected"), [(15, 60), (45, 45)])
+def test_onebot_timeout_migrates_only_once(tmp_path: Path, previous: int, expected: int) -> None:
+    url = "/api/onebot/config"
+    with make_client(tmp_path) as client:
+        assert client.put(url, json={"api_timeout_seconds": previous}).status_code == 200
+
+    with sqlite3.connect(tmp_path / "data" / "catgirl.db") as connection:
+        connection.execute("PRAGMA user_version = 0")
+        connection.execute("ALTER TABLE providers DROP COLUMN timeout_seconds")
+
+    with make_client(tmp_path) as client:
+        assert client.get(url).json()["api_timeout_seconds"] == expected
+        assert client.get("/api/wechat/config").json()["api_timeout_seconds"] == 15
+        assert client.get("/api/providers").json()[0]["timeout_seconds"] == 300
+        assert client.put(url, json={"api_timeout_seconds": 15}).status_code == 200
+
+    with make_client(tmp_path) as client:
+        assert client.get(url).json()["api_timeout_seconds"] == 15
+
+
 def test_onebot_config_is_disabled_by_default_and_masks_token(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         config = client.get("/api/onebot/config").json()
         assert config["enabled"] is False
+        assert config["api_timeout_seconds"] == 60
+        assert client.get("/api/wechat/config").json()["api_timeout_seconds"] == 15
         assert config["reverse_ws_url"] == ""
         assert config["private_messages"] is True
         assert config["group_messages"] is False
@@ -216,6 +239,33 @@ def test_onebot_config_is_disabled_by_default_and_masks_token(tmp_path: Path) ->
             ):
                 pass
         assert rejected.value.code == 1008
+
+
+def test_qq_fault_notices_are_sent_only_to_super_admins(tmp_path: Path, monkeypatch) -> None:
+    with make_client(tmp_path) as client:
+        url = "/api/onebot/config"
+        assert client.put(url, json={"faults_admin_only": True}).status_code == 400
+        saved = client.put(url, json={"super_admin_ids": ["111", "222", "111"], "faults_admin_only": True})
+        assert saved.json()["super_admin_ids"] == ["111", "222"]
+        assert client.put(url, json={"super_admin_ids": []}).status_code == 400
+        gateway = client.app.state.onebot_gateway
+        conn = onebot_module.OneBotConnection("test", None, "90001")
+        monkeypatch.setattr(gateway, "_select_connection", lambda _: conn)
+        sent = []
+
+        async def send(connection, action, params):
+            assert action == "send_private_msg"
+            sent.append(params["user_id"])
+            return {"data": {"message_id": len(sent)}}
+
+        monkeypatch.setattr(gateway, "_call", send)
+        route = "qq:90001:group:7788"
+        client.portal.call(gateway._send_api_failover_notice, conn, route, "a", "b")
+        client.portal.call(gateway._send_api_error_notice, conn, "qq:90001:private:999", onebot_module.ModelClientError("x"))
+        client.portal.call(gateway.send_plugin_action, "baibai_book", PluginAction(
+            kind="send_text", payload={"text": "补摘", "conversation_id": route, "backlog_notice": True},
+        ))
+        assert sent == [111, 222] * 3
 
 
 def test_onebot_without_access_token_accepts_an_unauthenticated_connection(
@@ -961,6 +1011,42 @@ def test_qq_regex_filters_preserve_console_history_and_skip_empty_text(tmp_path:
         assert skipped == {"status": "ok", "retcode": 0, "data": {"skipped": True}}
 
 
+def test_temporary_notices_wait_for_group_trigger_and_recall_before_processing(tmp_path: Path, monkeypatch) -> None:
+    with make_client(tmp_path) as client:
+        configure_model(client)
+        client.put("/api/onebot/config", json={"enabled": True, "group_messages": True})
+        client.put("/api/plugins/group_chat_management", json={
+            "enabled": True, "settings": {"require_mention": True, "wake_prefix": "/"},
+        })
+        gateway = client.app.state.onebot_gateway
+        connection = onebot_module.OneBotConnection("test", None, "90001")
+        calls = []
+
+        async def call(conn, action, params):
+            if action == "delete_msg":
+                await asyncio.sleep(0.01)
+                calls.append(params["message_id"])
+            return {"data": {"message_id": len(calls) + 10}}
+
+        async def process(messages):
+            calls.append(messages[0].text)
+
+        async def check():
+            monkeypatch.setattr(gateway, "_select_connection", lambda _: connection)
+            await gateway._send_temporary_api_notice(connection, "qq:90001:group:7788", "提醒")
+            await gateway._handle_message_event(connection, group_event(1, "/没有提及"))
+            await gateway._handle_message_event(connection, group_event(2, "[CQ:at,qq=90001] 没有前缀"))
+            await gateway._handle_message_event(connection, dict(group_event(3, "[CQ:at,qq=90001] /其他群"), group_id=7890))
+            assert calls == ["其他群"]
+            event = dict(group_event(4, "[CQ:at,qq=90001] /继续"), user_id=67890)
+            await asyncio.wait_for(gateway._handle_message_event(connection, event), timeout=1)
+            assert calls == ["其他群", 10, "继续"]
+
+        monkeypatch.setattr(gateway, "_call", call)
+        monkeypatch.setattr(gateway, "_process_inbound_messages", process)
+        client.portal.call(check)
+
+
 def test_provider_failover_notices_each_failed_hop_and_recalls_them(
     tmp_path: Path,
     monkeypatch,
@@ -1016,8 +1102,8 @@ def test_provider_failover_notices_each_failed_hop_and_recalls_them(
         ) as websocket:
             websocket.send_json(private_event(1049, "触发故障转移"))
             expected_notices = {
-                "API配置·默认接口 调用失败，故障转移至 API配置·新接口2（此消息在60秒后自动撤回）": 5041,
-                "API配置·新接口2 调用失败，故障转移至 API配置·新接口3（此消息在60秒后自动撤回）": 5042,
+                "API配置·默认接口 调用失败，故障转移至 API配置·新接口2（此消息在6秒后自动撤回）": 5041,
+                "API配置·新接口2 调用失败，故障转移至 API配置·新接口3（此消息在6秒后自动撤回）": 5042,
             }
             sent_notice_ids: set[int] = set()
             recalled_notice_ids: set[int] = set()
@@ -1107,7 +1193,7 @@ def test_model_api_error_is_sent_then_recalled_without_entering_history(
                     "data": {
                         "text": (
                             "API配置·默认接口 调用失败，故障转移至 "
-                            "API配置·最后备用接口（此消息在60秒后自动撤回）"
+                            "API配置·最后备用接口（此消息在6秒后自动撤回）"
                         )
                     },
                 }
@@ -1132,7 +1218,7 @@ def test_model_api_error_is_sent_then_recalled_without_entering_history(
                 "错误消息：last relay quota exhausted\n"
                 "响应正文：\n"
                 f"{json.dumps(last_error, ensure_ascii=False, separators=(',', ':'))}"
-                "（此消息在60秒后自动撤回）"
+                "（此消息在6秒后自动撤回）"
             )
             websocket.send_json(
                 {

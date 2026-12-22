@@ -727,6 +727,7 @@ class ChatRuntime:
             kind=provider.kind,
             chat_completion_source=provider.chat_completion_source,
             prompt_post_processing=provider.prompt_post_processing,
+            timeout_seconds=provider.timeout_seconds,
         )
 
     async def _complete_with_failover(

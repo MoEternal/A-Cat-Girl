@@ -11,3 +11,5 @@ CLAUDE.md
 AGENTS.md
 .pi/
 data/
+docs/*
+!docs/issue-condition-accumulation.md

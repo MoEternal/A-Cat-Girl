@@ -20,6 +20,7 @@ export interface Provider {
   api_key_configured: boolean
   api_key_masked: string
   priority: number
+  timeout_seconds: number
   enabled: boolean
   is_active: boolean
   created_at: string
@@ -313,6 +314,8 @@ export interface WeChatConfig {
   group_messages: boolean
   private_allowlist: string[]
   group_allowlist: string[]
+  super_admin_ids: string[]
+  faults_admin_only: boolean
   api_timeout_seconds: number
 }
 
@@ -339,6 +342,8 @@ export interface OneBotConfig {
   group_messages: boolean
   private_allowlist: string[]
   group_allowlist: string[]
+  super_admin_ids: string[]
+  faults_admin_only: boolean
   api_timeout_seconds: number
   created_at: string
   updated_at: string

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Bot, Braces, Check, CircleAlert, FlaskConical, KeyRound, PenLine, Plus, RefreshCw, Save, ServerCog, Sparkles, Trash2, Upload } from '@lucide/vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { Bot, Braces, Check, CircleAlert, FlaskConical, KeyRound, PenLine, Plus, RefreshCw, ServerCog, Sparkles, Trash2, Upload } from '@lucide/vue'
 
 import { api, json } from '../api'
 import { exportEnvelope, exportJsonToFolder } from '../exportJson'
@@ -48,7 +49,6 @@ const chatCompletionSources: Array<{
 const providers = ref<Provider[]>([])
 const selectedId = ref('')
 const loading = ref(true)
-const saving = ref(false)
 const error = ref('')
 const notice = ref('')
 const testResult = ref<{ ok: boolean; message: string; latency_ms: number } | null>(null)
@@ -65,6 +65,7 @@ const form = reactive({
   model: '',
   api_key: '',
   priority: 1,
+  timeout_seconds: 300,
   enabled: true,
 })
 
@@ -79,6 +80,7 @@ function selectProvider(provider: Provider) {
     model: provider.model,
     api_key: '',
     priority: provider.priority,
+    timeout_seconds: provider.timeout_seconds,
     enabled: provider.enabled,
   })
   testResult.value = null
@@ -105,6 +107,7 @@ async function load(preferredId?: string) {
 }
 
 async function createProvider() {
+  if (selected.value && !await save()) return
   try {
     const created = await api<Provider>('/api/providers', json('POST', {
       name: `新接口 ${providers.value.length + 1}`,
@@ -146,35 +149,84 @@ watch(
   },
 )
 
-async function save() {
-  if (!selected.value) return
-  saving.value = true
-  error.value = ''
-  try {
-    const payload: Record<string, unknown> = { ...form }
-    if (!form.api_key) delete payload.api_key
-    const updated = await api<Provider>(`/api/providers/${selected.value.id}`, json('PUT', payload))
-    const index = providers.value.findIndex((item) => item.id === updated.id)
-    providers.value[index] = updated
-    selectProvider(updated)
-    notice.value = '配置已保存'
-  } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '保存失败'
-  } finally {
-    saving.value = false
+const validPriority = computed(() => Number.isInteger(form.priority) && form.priority >= 1 && form.priority <= 10000)
+const validTimeout = computed(() => Number.isInteger(form.timeout_seconds) && form.timeout_seconds >= 5 && form.timeout_seconds <= 600)
+let changes: Record<string, unknown> = {}
+let saving: Promise<boolean> | undefined
+
+watch(() => ({ ...form, id: selectedId.value }), (next, previous) => {
+  if (!next.id || next.id !== previous.id) return
+  for (const key of Object.keys(form) as Array<keyof typeof form>) {
+    if (next[key] !== previous[key]) changes[key] = next[key]
   }
+  if (!form.api_key.trim()) delete changes.api_key
+  if (next.chat_completion_source !== previous.chat_completion_source) {
+    changes.kind = form.kind
+    changes.base_url = form.base_url
+  }
+  if (Object.keys(changes).length) {
+    notice.value = ''
+    testResult.value = null
+    void save()
+  }
+})
+
+function save() {
+  return saving ??= persist().finally(() => { saving = undefined })
 }
 
+async function persist() {
+  while (selected.value && Object.keys(changes).length) {
+    const provider = selected.value
+    const payload = changes
+    changes = {}
+    if (!form.name.trim()) delete payload.name
+    if (!validPriority.value) delete payload.priority
+    if (!validTimeout.value) delete payload.timeout_seconds
+    if (!Object.keys(payload).length) break
+    try {
+      const updated = await api<Provider>(`/api/providers/${provider.id}`, {
+        ...json('PUT', payload), keepalive: true,
+      })
+      Object.assign(provider, updated)
+      error.value = ''
+    } catch (reason) {
+      const edited = Object.keys(changes).length > 0
+      changes = { ...payload, ...changes }
+      if (edited) continue
+      error.value = reason instanceof Error ? reason.message : '保存失败'
+      return false
+    }
+  }
+  if (!form.name.trim()) error.value = '请填写显示名称'
+  else if (!validPriority.value) {
+    error.value = '故障转移序号应为 1 到 10000 的整数'
+  } else if (!validTimeout.value) {
+    error.value = '超时等待应为 5 到 600 的整数'
+  } else return true
+  return false
+}
+
+async function switchProvider(provider: Provider) {
+  if (provider.id !== selectedId.value && await save()) selectProvider(provider)
+}
+
+async function clearSavedKey(event: FocusEvent) {
+  const key = form.api_key
+  if (key && await save() && form.api_key === key && document.activeElement !== event.target) form.api_key = ''
+}
+
+onBeforeRouteLeave(() => !selected.value || save())
+
 async function activate() {
-  if (!selected.value) return
+  if (!selected.value || !await save()) return
   const updated = await api<Provider>(`/api/providers/${selected.value.id}/activate`, json('POST'))
   providers.value = providers.value.map((item) => ({ ...item, is_active: item.id === updated.id }))
-  selectProvider(updated)
   notice.value = '已切换为当前供应商'
 }
 
 async function testConnection() {
-  if (!selected.value) return
+  if (!selected.value || !await save()) return
   testResult.value = null
   error.value = ''
   try {
@@ -185,7 +237,7 @@ async function testConnection() {
 }
 
 async function loadModels() {
-  if (!selected.value) return
+  if (!selected.value || !await save()) return
   modelsLoading.value = true
   error.value = ''
   try {
@@ -219,13 +271,15 @@ async function loadModels() {
 
 async function remove() {
   if (!selected.value || !window.confirm(`删除供应商“${selected.value.name}”？`)) return
+  await saving
   await api(`/api/providers/${selected.value.id}`, json('DELETE'))
+  changes = {}
   selectedId.value = ''
   await load()
 }
 
 async function exportProvider() {
-  if (!selected.value) return
+  if (!selected.value || !await save()) return
   error.value = ''
   try {
     const data = await api<Record<string, unknown>>(`/api/providers/${selected.value.id}/export`, json('POST'))
@@ -253,7 +307,7 @@ onMounted(load)
           :key="provider.id"
           type="button"
           :class="['item-row', { selected: provider.id === selectedId }]"
-          @click="selectProvider(provider)"
+          @click="switchProvider(provider)"
         >
           <span class="item-symbol"><ServerCog :size="18" /></span>
           <span><strong>#{{ provider.priority }} · {{ provider.name }}</strong><small>{{ provider.model || '未选择模型' }}</small></span>
@@ -279,7 +333,6 @@ onMounted(load)
             <button class="button secondary" type="button" @click="testConnection"><FlaskConical :size="16" />测试连接</button>
             <button class="icon-button" type="button" title="导出 API 配置" @click="exportProvider"><Upload :size="17" /></button>
             <button v-if="!selected.is_active" class="button secondary" type="button" @click="activate"><Check :size="16" />设为当前</button>
-            <button class="button primary" type="button" :disabled="saving" @click="save"><Save :size="16" />保存</button>
             <button class="icon-button danger" type="button" title="删除供应商" @click="remove"><Trash2 :size="17" /></button>
           </div>
         </div>
@@ -330,7 +383,7 @@ onMounted(load)
               </button>
             </div>
           </div>
-          <label class="field"><span>显示名称</span><input v-model="form.name" required maxlength="120" /></label>
+          <label class="field span-2"><span>显示名称</span><input v-model="form.name" required maxlength="120" /></label>
           <label class="field">
             <span>故障转移序号</span>
             <input
@@ -341,6 +394,10 @@ onMounted(load)
               step="1"
               title="当前组合预设选中的接口始终先尝试；其余已启用接口按此序号从小到大接力"
             />
+          </label>
+          <label class="field">
+            <span>超时等待（秒）</span>
+            <input v-model.number="form.timeout_seconds" type="number" min="5" max="600" step="1" required />
           </label>
           <label class="field span-2"><span>Base URL</span><input v-model="form.base_url" :placeholder="baseUrlPlaceholder" /></label>
           <div class="field span-2">
@@ -362,7 +419,7 @@ onMounted(load)
           </div>
           <label class="field span-2">
             <span>API Key <small v-if="selected.api_key_configured">已保存 {{ selected.api_key_masked }}</small></span>
-            <div class="input-with-icon"><KeyRound :size="16" /><input v-model="form.api_key" type="password" autocomplete="new-password" placeholder="留空则保持原密钥" /></div>
+            <div class="input-with-icon"><KeyRound :size="16" /><input v-model="form.api_key" type="password" @blur="clearSavedKey" autocomplete="new-password" placeholder="留空则保持原密钥" /></div>
           </label>
           <label class="toggle-field span-2">
             <input v-model="form.enabled" type="checkbox" />

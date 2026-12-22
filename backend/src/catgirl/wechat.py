@@ -194,6 +194,13 @@ class WeChatGateway:
                 session.commit()
             except IntegrityError:
                 return
+        async def notify_failure(failed_name, next_name, error):
+            current = self.config()
+            if current.faults_admin_only:
+                text = (f"API配置·{failed_name} 调用失败，故障转移至 API配置·{next_name}" if next_name else
+                        f"API配置·{failed_name} 调用失败，所有 API 配置均不可用。\n完整报错：\n{self.onebot._format_model_error(error)}")
+                await self._send_admin_notice(self_id, current.super_admin_ids, text)
+
         try:
             images, media_refs = [], []
             if message.type == 3:
@@ -204,6 +211,7 @@ class WeChatGateway:
                 conversation_id=route, user_id=message.sender,
                 text=message.content if message.type == 1 else "（图片）",
                 channel=f"wechat_{kind}", model_images=images, media_refs=media_refs,
+                provider_failure_notifier=notify_failure,
             )
             self._finish_event(key, "completed")
         except asyncio.CancelledError:
@@ -243,6 +251,27 @@ class WeChatGateway:
             await asyncio.sleep(1)
         raise RuntimeError("微信图片解密超时")
 
+    async def _send_admin_notice(self, account: str, admins: list[str], text: str) -> None:
+        contacts = {}
+        if any(not admin.startswith("wxid_") for admin in admins):
+            response = await self._rpc(pb.Request(func=pb.FUNC_GET_CONTACTS), "contacts")
+            for contact in response.contacts.contacts:
+                if contact.wxid and "@" not in contact.wxid:
+                    contacts[contact.wxid] = contact.wxid
+                    if contact.code:
+                        contacts[contact.code] = contact.wxid
+        receivers = dict.fromkeys(admin if admin.startswith("wxid_") else contacts.get(admin) for admin in admins)
+        for receiver in receivers:
+            if not receiver:
+                LOGGER.warning("无法在微信联系人中找到超级管理员，请核对微信号或填写 wxid")
+                continue
+            request = pb.Request(func=pb.FUNC_SEND_TXT)
+            request.txt.msg, request.txt.receiver = text, receiver
+            try:
+                await self._send_request(account, request)
+            except (RuntimeError, OutboundUnavailable) as exc:
+                LOGGER.warning("微信超级管理员故障通知发送失败 | %s", exc)
+
     async def send_plugin_action(self, plugin_id: str, action: PluginAction) -> dict:
         route = str(action.payload.get("conversation_id", ""))
         match = WECHAT_ROUTE.fullmatch(route)
@@ -258,6 +287,11 @@ class WeChatGateway:
             )
             if not text:
                 return {"skipped": True}
+            if plugin_id == "baibai_book" and action.payload.get("backlog_notice") is True:
+                config = self.config()
+                if config.faults_admin_only:
+                    await self._send_admin_notice(match[1], config.super_admin_ids, text)
+                    return {"status": 0}
             request = pb.Request(func=pb.FUNC_SEND_TXT)
             request.txt.msg, request.txt.receiver = text, match[3]
         elif action.kind == "send_image":
@@ -266,10 +300,13 @@ class WeChatGateway:
             request.file.path, request.file.receiver = str(path), match[3]
         else:
             raise ValueError(f"不支持的微信动作：{action.kind}")
-        if not self.connected or match[1] != self.self_id:
+        return await self._send_request(match[1], request)
+
+    async def _send_request(self, self_id: str, request: pb.Request) -> dict:
+        if not self.connected or self_id != self.self_id:
             raise OutboundUnavailable("该微信账号未连接")
         account = (await self._rpc(pb.Request(func=pb.FUNC_GET_SELF_WXID), "str")).str
-        if account != match[1]:
+        if account != self_id:
             self._close()
             raise OutboundUnavailable("微信登录账号已变更")
         # Do not retry uncertain sends: a lost acknowledgement may still mean delivery.

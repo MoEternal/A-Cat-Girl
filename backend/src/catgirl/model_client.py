@@ -45,6 +45,7 @@ class ProviderConnection:
     kind: str = "openai_compatible"
     chat_completion_source: str = "custom"
     prompt_post_processing: str = ""
+    timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -260,10 +261,10 @@ def _gemini_payload(request: ChatCompletionRequest) -> dict[str, Any]:
 class OpenAICompatibleClient:
     def __init__(
         self,
-        timeout_seconds: float = 120.0,
+        timeout_seconds: float = 300.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
-        self.timeout = httpx.Timeout(timeout_seconds, connect=min(15.0, timeout_seconds))
+        self.timeout_seconds = timeout_seconds
         self.transport = transport
 
     async def complete(
@@ -290,6 +291,7 @@ class OpenAICompatibleClient:
         if not model:
             raise ModelConfigurationError("当前 API 供应商没有模型名称")
         headers = provider_headers(kind, connection.api_key, connection.chat_completion_source)
+        timeout_seconds = connection.timeout_seconds or self.timeout_seconds
         estimated_prompt_tokens = estimate_message_tokens(request.messages, model)
         LOGGER.info(
             "调用模型 | source=%s | protocol=%s | model=%s | messages=%s | input_tokens=%s（%s 本地分词）",
@@ -302,7 +304,7 @@ class OpenAICompatibleClient:
         )
         try:
             async with httpx.AsyncClient(
-                timeout=self.timeout,
+                timeout=httpx.Timeout(timeout_seconds, connect=min(15.0, timeout_seconds)),
                 transport=self.transport,
                 follow_redirects=True,
             ) as client:

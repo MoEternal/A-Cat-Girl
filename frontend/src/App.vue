@@ -399,6 +399,12 @@ function setThemeStage(value: number) {
     <div class="announcement-timeline">
       <article class="announcement-entry">
         <div class="announcement-content">
+          <time datetime="2026-12-22">2026.12.22</time>
+          <p>新推出AI网页反代工具《Tokibble》，可搭配《一只猫娘》使用，项目地址：<a href="https://github.com/MoEternal/Tokibble" target="_blank" rel="noopener noreferrer">https://github.com/MoEternal/Tokibble</a></p>
+        </div>
+      </article>
+      <article class="announcement-entry">
+        <div class="announcement-content">
           <time datetime="2026-09-30">2026.9.30</time>
           <p>微信使用 <a href="https://github.com/wechatferry/wechatferry" target="_blank" rel="noopener noreferrer">WeChatFerry</a> 连接本程序，目前处于测试阶段，不保证稳定性。</p>
         </div>

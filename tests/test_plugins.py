@@ -644,7 +644,7 @@ def test_baibai_release_metadata_and_default_order(tmp_path: Path) -> None:
         book = next(item for item in plugins if item["id"] == "baibai_book")
         assert plugin_ids.index("baibai_book") + 1 == plugin_ids.index("memory_system")
         assert book["name"] == "柏宝书"
-        assert book["version"] == "1.2.7"
+        assert book["version"] == "1.3.7-1"
         assert book["author"] == "baibai-git"
         assert "https://github.com/baibai-git/ST-BaiBai-Book" in book["description"]
         assert not book["hide_metadata"]

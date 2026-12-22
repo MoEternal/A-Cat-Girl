@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiChannel } from '@/api/settings';
-import { buildRequestBody } from './client';
+import * as context from '@/st/context';
+import type { STContext } from '@/st/context';
+import { RESUMMARY_THINKING_CHECKLIST } from '@/memory/prompts';
+import { buildRequestBody, requestCompletion } from './client';
 
 const channel: ApiChannel = {
   id: 'ch1',
@@ -12,7 +15,6 @@ const channel: ApiChannel = {
   maxTokens: 1024,
   timeoutSec: 60,
   stream: false,
-  prefill: true,
   excludeParams: [],
   reasoningEffort: '',
 };
@@ -22,7 +24,7 @@ describe('buildRequestBody:思考强度与两条源分支', () => {
   const build = (over: Partial<ApiChannel> = {}) =>
     buildRequestBody({ ...channel, ...over }, msgs, 'https://api.example.com/v1', false);
 
-  it('未设思考强度 → 走 openai 源,请求体与加功能前逐字节一致', () => {
+  it('未设思考强度 → 走 openai 源(除新增的 tool_choice 外,请求体与加功能前一致)', () => {
     expect(build()).toEqual({
       chat_completion_source: 'openai',
       reverse_proxy: 'https://api.example.com/v1',
@@ -32,9 +34,18 @@ describe('buildRequestBody:思考强度与两条源分支', () => {
       temperature: 1,
       max_tokens: 1024,
       stream: false,
+      tool_choice: 'none',
       presence_penalty: 0,
       frequency_penalty: 0,
     });
+  });
+
+  it('两条源分支都带 tool_choice:none(给防截断类 fetch 拦截器的放行握手)', () => {
+    // Dramatron 等拦截器看到调用方自带 tool_choice 就不注入合成工具;
+    // 若用户真想让第三方改写,可用 excludeParams 删掉它。
+    expect(build().tool_choice).toBe('none');
+    expect(build({ reasoningEffort: 'high' }).tool_choice).toBe('none');
+    expect(build({ excludeParams: ['tool_choice'] }).tool_choice).toBeUndefined();
   });
 
   it('设了思考强度 → 切 custom 源,并经 custom_include_body 透传', () => {
@@ -77,5 +88,37 @@ describe('buildRequestBody:思考强度与两条源分支', () => {
     expect(
       build({ excludeParams: ['temperature'], reasoningEffort: 'high' }).temperature,
     ).toBeUndefined();
+  });
+});
+
+describe('visible compression audit transport', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([false, true] as const)('keeps the checklist and raw audit (stream=%s)', async stream => {
+    vi.spyOn(context, 'getContext').mockReturnValue({
+      getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    } as unknown as STContext);
+    const raw = '<thinking>F1 | verified</thinking>{"summary":"Verified facts."}';
+    const response = stream
+      ? new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: raw } }] })}\n\ndata: [DONE]\n\n`)
+      : Response.json({ choices: [{ message: { content: raw } }] });
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(response);
+    vi.stubGlobal('fetch', fetchMock);
+    const messages = [
+      { role: 'system' as const, content: 'Task schema and compression rules.' },
+      { role: 'user' as const, content: 'Compress the supplied summaries.' },
+      { role: 'system' as const, content: RESUMMARY_THINKING_CHECKLIST },
+    ];
+
+    expect(await requestCompletion({ ...channel, stream }, messages)).toBe(raw);
+    const body = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
+    // 已取消预填充:请求体逐字保留传入消息,不再裁掉尾 assistant
+    expect(body.messages).toEqual(messages);
+    expect(body.messages[0]).toEqual(messages[0]);
+    expect(body.messages).toContainEqual({ role: 'system', content: RESUMMARY_THINKING_CHECKLIST });
+    expect(messages).toHaveLength(3);
   });
 });

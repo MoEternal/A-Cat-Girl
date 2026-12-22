@@ -35,7 +35,7 @@ CONVERSATION_PATTERN = re.compile(
 )
 SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 MAX_OUTBOUND_IMAGE_BYTES = 32 * 1024 * 1024
-API_ERROR_RECALL_SECONDS = 60.0
+API_ERROR_RECALL_SECONDS = 6.0
 RECALL_POLL_INTERVAL_SECONDS = 2.0
 RECALL_POLL_WINDOW_SECONDS = 120.0
 EARLY_RECALL_TTL_SECONDS = 600.0
@@ -118,6 +118,7 @@ class OneBotGateway:
         self.connections: dict[str, OneBotConnection] = {}
         self.pending_calls: dict[str, tuple[asyncio.Future, str]] = {}
         self.event_tasks: set[asyncio.Task] = set()
+        self.notice_recalls: dict[asyncio.Task, tuple[str, asyncio.Event]] = {}
         self.turn_tasks: dict[str, asyncio.Task] = {}
         self.pending_message_batches: dict[tuple[str, str], PendingMessageBatch] = {}
         self.early_recalls: dict[tuple[str, str, str], EarlyRecall] = {}
@@ -560,6 +561,16 @@ class OneBotGateway:
             if not text and not image_urls:
                 self._finish_event(event_key, "empty")
                 return
+            recalls = []
+            for task, (route, wake) in self.notice_recalls.items():
+                if route == conversation_id:
+                    wake.set()
+                    recalls.append(asyncio.shield(task))
+            if recalls:
+                await asyncio.gather(*recalls)
+                if normalized_trigger_id and self._consume_early_recall(conversation_id, user_id, normalized_trigger_id):
+                    self._finish_event(event_key, "recalled")
+                    return
             LOGGER.info(
                 "收到 QQ 消息 | route=%s | message_id=%s | images=%s",
                 conversation_id,
@@ -870,36 +881,57 @@ class OneBotGateway:
         conversation_id: str,
         text: str,
     ) -> None:
+        config = self._config()
+        if not config.faults_admin_only:
+            await self._send_notice_parts(connection, conversation_id, text)
+            return
+        recipients = [f"qq:{connection.self_id}:private:{admin}" for admin in config.super_admin_ids]
+        results = await asyncio.gather(
+            *(self._send_notice_parts(connection, route, text) for route in recipients),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                LOGGER.warning("超级管理员故障通知发送失败 | %s", result)
+
+    async def _send_notice_parts(
+        self, connection: OneBotConnection, conversation_id: str, text: str
+    ) -> None:
         match = CONVERSATION_PATTERN.fullmatch(conversation_id)
         if match is None:
             raise OneBotError("API 错误通知的 conversation_id 格式无效")
         message_type = match.group("message_type")
         action = "send_private_msg" if message_type == "private" else "send_group_msg"
         target_key = "user_id" if message_type == "private" else "group_id"
-        footer = "（此消息在60秒后自动撤回）"
+        footer = "（此消息在6秒后自动撤回）"
         parts = ChatRuntime._split_outbound_text(text, 4_000 - len(footer))
+        wake = asyncio.Event()
         for part in parts:
-            response = await self._call(
-                connection,
-                action,
-                {
-                    target_key: int(match.group("target_id")),
-                    "message": [
-                        {"type": "text", "data": {"text": f"{part}{footer}"}}
-                    ],
-                },
-            )
-            data = response.get("data")
-            message_id = data.get("message_id") if isinstance(data, dict) else None
-            if message_id is None:
-                LOGGER.warning("API 通知已发送，但 OneBot 未返回 message_id，无法自动撤回")
-                continue
-            task = asyncio.create_task(
-                self._recall_api_error_notice(conversation_id, str(message_id)),
-                name=f"onebot-api-error-recall:{message_id}",
-            )
+            if wake.is_set():
+                break
+            sent = asyncio.get_running_loop().create_future()
+            task = asyncio.create_task(self._recall_api_error_notice(conversation_id, sent, wake))
+            self.notice_recalls[task] = (conversation_id, wake)
+            task.add_done_callback(self.notice_recalls.pop)
             self.event_tasks.add(task)
             task.add_done_callback(self.event_tasks.discard)
+            message_id = None
+            try:
+                response = await self._call(
+                    connection,
+                    action,
+                    {
+                        target_key: int(match.group("target_id")),
+                        "message": [{"type": "text", "data": {"text": f"{part}{footer}"}}],
+                    },
+                )
+                data = response.get("data")
+                message_id = data.get("message_id") if isinstance(data, dict) else None
+                if message_id is None:
+                    LOGGER.warning("临时通知已发送，但 OneBot 未返回 message_id，无法自动撤回")
+            finally:
+                if not sent.done():
+                    sent.set_result(message_id)
 
     @staticmethod
     def _format_model_error(error: ModelClientError) -> str:
@@ -911,10 +943,18 @@ class OneBotGateway:
             parts.extend(("响应正文：", error.body.strip()))
         return "\n".join(parts)
 
-    async def _recall_api_error_notice(self, conversation_id: str, message_id: str) -> None:
-        await asyncio.sleep(API_ERROR_RECALL_SECONDS)
+    async def _recall_api_error_notice(
+        self, conversation_id: str, sent: asyncio.Future, wake: asyncio.Event
+    ) -> None:
+        message_id = await sent
+        if message_id is None:
+            return
         try:
-            await self._delete_message(conversation_id, message_id)
+            await asyncio.wait_for(wake.wait(), timeout=API_ERROR_RECALL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await self._delete_message(conversation_id, str(message_id))
         except OneBotError as exc:
             LOGGER.warning("自动撤回 API 错误通知失败 | message_id=%s | %s", message_id, exc)
 
@@ -1440,6 +1480,11 @@ class OneBotGateway:
             if not text:
                 LOGGER.info("QQ 文本已被正则完全隐藏 | plugin=%s", plugin_id)
                 return {"status": "ok", "retcode": 0, "data": {"skipped": True}}
+            if plugin_id == "baibai_book" and action.payload.get("backlog_notice") is True:
+                await self._send_temporary_api_notice(
+                    self._select_connection(match.group("self_id")), match.group(0), text
+                )
+                return {"status": "ok", "retcode": 0}
             message = [{"type": "text", "data": {"text": text}}]
         elif action.kind == "send_image":
             path = self._safe_image_path(str(action.payload.get("asset_ref", "")))

@@ -10,8 +10,11 @@ export function extractJsonObject<T = unknown>(raw: string): T | null {
   // 去掉 <think>…</think> / <thinking>…</thinking> 思维链(大小写不敏感)
   s = s.replace(/<think(?:ing)?\b[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
 
-  // assistant prefill 场景下,返回可能只包含续写的思维链正文 + </thinking> + JSON,
-  // 没有开头 <thinking>。此时丢弃最后一个闭合标签及其之前的全部文本。
+  // 未闭合的检查块可能只是被截断的草稿,不能把其中的 JSON 当成最终结果。
+  if (/^<think(?:ing)?\b/i.test(s)) return null;
+
+  // 容错:返回可能只含思维链正文 + </thinking> + JSON 而缺开头的 <thinking>,
+  // 此时丢弃最后一个闭合标签及其之前的全部文本。
   const danglingThinkClose = s.match(/<\/think(?:ing)?>/gi);
   if (danglingThinkClose) {
     const lastClose = Math.max(

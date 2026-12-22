@@ -147,6 +147,25 @@ export interface MemScene {
   updatedAt: number;
 }
 
+/** 五档定性标记,不是可累加的分数。 */
+export type NpcAffinityLevel = -2 | -1 | 0 | 1 | 2;
+
+/** 对主角的内心好感与外在态度估计。省略=保持;null=明确恢复未知,与中性(0)不同。 */
+export interface NpcAffinity {
+  /** 真实好恶/亲近倾向,不是爱情、信任或服从度。 */
+  affinityInner?: NpcAffinityLevel | null;
+  /** 相对稳定的对外态度,不是本轮语气或心情。 */
+  affinityOuter?: NpcAffinityLevel | null;
+  /** 一句依据/表现/矛盾说明;同档默认沿用,空字符串=明确清空。 */
+  affinityNote?: string;
+}
+
+/**
+ * NPC 相对主角当前场景的在场地分档(判定逻辑见 apply.classifyNpcPresence 单一权威)。
+ * 摘要名册的在场标记、主对话注入分档、NPC 页分组共用同一套词汇。
+ */
+export type NpcPresence = 'present' | 'nearby' | 'absent';
+
 /**
  * NPC / 角色(派生产物,不持久化)。
  * 与物品(MemItem)同构:确定性 id `npc:${规范化名}`,重放幂等、手动 op 可稳定引用。
@@ -161,7 +180,7 @@ export interface MemScene {
  *    即时层之所以不违反「只记长期重要信息」铁律,正因它压根不进历史——和当前时间/地点同性质。
  * important=true 的「主要角色」:永远全量注入(跳过在场判定),界面/注入弱化档案、突出即时状态面板。
  */
-export interface MemNpc {
+export interface MemNpc extends NpcAffinity {
   id: string;
   /** 名字(同时作为匹配键) */
   name: string;
@@ -175,7 +194,7 @@ export interface MemNpc {
   age?: string;
   /** 年龄锚点:记录 age 时的故事内时间。AI 不填——重放时系统自动盖上该叶子的 timeEnd */
   ageTime?: string;
-  /** 与主角的关系(覆盖型;引导格式「称谓,一句态度」,称谓在开头供不在场档截取) */
+  /** 与主角的关系(覆盖型;引导格式「称谓[,持续立场]」,立场可无,称谓在开头供不在场档截取) */
   relation?: string;
   /** 与其他角色的重要关系(档案层,高门槛;如「阿黛尔之父;与镇长有旧怨」) */
   ties?: string;
@@ -193,7 +212,7 @@ export interface MemNpc {
   important?: boolean;
   /** 是否随行(随主角移动);省略/false=定点(按 location 匹配),true=同伴,永远在场 */
   follow?: boolean;
-  /** 定点时的所在地(故事内地名);follow≠true 时用于与当前地点匹配 */
+  /** 定点时的所在地(故事内地名);follow≠true 时用于与当前地点匹配。空=所在不明(离场且去向未明) */
   location?: string;
   createdAt: number;
   updatedAt: number;
@@ -241,6 +260,18 @@ export interface PlanResolveEntry {
 }
 /** 兼容:历史数据/降级时元素可能是裸字符串(= 无 outcome/原因),故 resolve 元素两态皆可。 */
 export type PlanResolveItem = string | PlanResolveEntry;
+
+/**
+ * 计划改期/暂缓:同一未了结事项的新安排。
+ * id 在 SummaryDelta 里是短序号(p1/p2),在 StoredDelta 里已翻译为稳定 plan id。
+ * 只整体更新 content / targetTime;不可与同一编号的 resolve 同时出现。
+ */
+export interface PlanUpdateItem {
+  id: string;
+  content?: string;
+  /** 新期限;空字符串=撤销旧期限且新期未定(清除 targetTime) */
+  targetTime?: string;
+}
 
 /**
  * 计划 / 悬念(派生产物,不持久化)。
@@ -371,14 +402,16 @@ export interface SceneFocus {
 }
 
 /**
- * 生活小档案一条:主角的偏好/习惯/近期个人状态(如「不吃香菜」「在赶项目死线」)。
- * 铁律:只记主角明说过/正文明确揭示的,禁止从行为推断。
+ * 生活小档案一条:主角或主要角色的偏好/习惯/近期个人状态。
+ * 铁律:归属明确,只记本人明说过/正文明确揭示的,禁止从单次行为推断。
  * 三投放层(注入选择,不动真源):pinned 置顶常驻(≤5) / active 时效内相关才注入 / archive 沉降仅关键词触发。
  */
 export interface MemLifeDetail {
   /** 稳定 id:detail:${leafId}#${add序号}(重放幂等、手动 op 可稳定引用) */
   id: string;
-  /** 细节正文一句话 */
+  /** 所属人物:user 为主角,其他值为 NPC 名册中的名字;旧数据省略视为 user。 */
+  subject?: string;
+  /** 细节正文一句话(主语由 subject 单独表示) */
   text: string;
   /** 主题标签(1-3 个,触发匹配用,如「饮食」「作息」) */
   topics: string[];
@@ -395,6 +428,8 @@ export interface MemLifeDetail {
 
 /** AI 侧新增生活细节(tier 由代码定为 active,置顶仅手动) */
 export interface LifeDetailAdd {
+  /** user 为主角,其他值为角色名;旧格式省略仍按主角处理。 */
+  subject?: string;
   text: string;
   topics?: string[];
   anchors?: string[];
@@ -404,11 +439,37 @@ export interface LifeDetailAdd {
 /** AI 侧更新生活细节(id 可为短序号 d1/d2,finalize 时翻成稳定 id) */
 export interface LifeDetailUpdate {
   id: string;
+  /** 省略保持归属;明确纠正人物时才填,user 表示改回主角。 */
+  subject?: string;
   text?: string;
   topics?: string[];
   anchors?: string[];
   until?: string;
 }
+
+/**
+ * 了解清单一条:某角色目前知道/以为的一件主角的事(防人设全知:没记的私事默认不知道)。
+ * 记的是角色的认知而非真相,把握程度写进句子(认定…/怀疑…/听说…/主角自称…),被骗就照记被骗后的认知。
+ */
+export interface MemKnowledge {
+  /** 稳定 id:know:${leafId}#${操作序号}(重放幂等、手动 op 可稳定引用) */
+  id: string;
+  /** 知情的角色名(NPC 名册中的名字;只记角色→主角) */
+  subject: string;
+  text: string;
+  /** 记录时的故事内时间 */
+  createdTime?: string;
+  createdAt: number;
+}
+
+/**
+ * 了解清单的存储操作:有序日志,按数组顺序重放。
+ * 不学生活小档案的 add→update→remove 分桶——手动「删了再加回」按分桶顺序会被吞掉。
+ */
+export type KnowledgeOp =
+  | { op: 'add'; subject: string; text: string }
+  | { op: 'update'; id: string; subject?: string; text?: string }
+  | { op: 'remove'; id: string };
 
 /**
  * 顶层记忆对象。
@@ -431,8 +492,10 @@ export interface BaibaiMemory {
   npcs: MemNpc[];
   /** 派生缓存:近期物品变动日志(重放时产出,只留最近若干条) */
   itemLog: ItemLogEntry[];
-  /** 派生缓存:主角生活小档案(从叶子 delta 重放) */
+  /** 派生缓存:主角及角色生活小档案(从叶子 delta 重放) */
   lifeDetails: MemLifeDetail[];
+  /** 派生缓存:各角色对主角的了解清单(从叶子 delta 重放) */
+  knowledge: MemKnowledge[];
   /** 真源镜像:三层变量定义模板(global/char 来自 settings,chat 来自 chatMetadata) */
   varTemplates: Record<VarTier, VarTemplate>;
   /** 派生缓存:变量当前状态(从合并模板起、fold 各叶子 varOps 得到的 JSON 树) */
@@ -459,6 +522,7 @@ export function createEmptyMemory(): BaibaiMemory {
     items: [],
     plans: [],
     lifeDetails: [],
+    knowledge: [],
     scenes: [],
     npcs: [],
     itemLog: [],
@@ -484,7 +548,7 @@ export interface ItemDelta {
 }
 
 /** NPC 指令里单个角色的形状(AI / 手动共用) */
-export interface NpcDelta {
+export interface NpcDelta extends NpcAffinity {
   name: string;
   /** 性别(档案层,短值;所有分档都注入) */
   gender?: string;
@@ -506,11 +570,16 @@ export interface NpcDelta {
   outfit?: string;
   /** 当前状态/健康(即时层,覆盖型) */
   condition?: string;
+  /** 旧存档的伤情局部补丁(v0.17 编号协议,已停用):仅重放,新输出不再产生 */
+  conditionPatch?: ConditionPatch;
   /** 是否「主要角色」(剧情核心主演,永远全量注入) */
   important?: boolean;
   /** 是否随行(随主角移动)。省略=定点;明确随主角同行的同伴填 true */
   follow?: boolean;
-  /** 定点时的所在地(故事内地名) */
+  /**
+   * 定点时的所在地(故事内地名)。空字符串=所在不明:角色已离开当前场景但去向未写明,
+   * 清掉旧地点、不再视为在场;之后说明去向时再填新地点。
+   */
   location?: string;
 }
 
@@ -527,14 +596,35 @@ export interface ProtagonistDelta {
   identity?: string;
   appearance?: string;
   outfit?: string;
+  /** 当前状态/健康(覆盖型) */
   condition?: string;
+  /** 旧存档的伤情局部补丁(v0.17 编号协议,已停用):仅重放,新输出不再产生 */
+  conditionPatch?: ConditionPatch;
+}
+
+/**
+ * 旧版伤情局部补丁的片段操作(仅重放旧存档)。
+ * - replace 用 id(c1/c2…)定位旧片段,text 为空串表示清除该片段;
+ * - add 追加新片段,不带 id;
+ * 未列入 replace 的旧片段由程序原样保留。编号只在单次请求内有效。
+ */
+export interface ConditionPatchOp {
+  id?: string;
+  text: string;
+  /** 本轮正文连续原文短引(仅校验,不存档) */
+  evidence?: string;
+}
+
+export interface ConditionPatch {
+  replace?: ConditionPatchOp[];
+  add?: ConditionPatchOp[];
 }
 
 /** 场景指令里单个地点的形状(AI / 手动共用) */
 export interface SceneDelta {
   /** 完整地理路径,由粗到细(如 ["王都","城西区","归雁客栈"]) */
   path: string[];
-  /** 地点描述(必填:写不出有意义描述的地点不记;重放时丢弃空描述节点) */
+  /** 地点描述(add 可省:建点宽、描述严;update 给空串=清除描述,节点保留) */
   desc?: string;
 }
 
@@ -543,7 +633,7 @@ export interface SceneDelta {
  * 覆盖三种情形(都是同一操作):给顶级加父、在已有父子间插入中间节点、改换父级。
  *  - node:该节点**当前**的完整路径(由粗到细)。
  *  - newPath:它应在的**新**完整路径(末段通常与 node 末段同名)。
- *  - descs:newPath 上新建/需补描述的层级,键=该级地名,值=描述(desc 必填原则的延伸)。
+ *  - descs:newPath 上新建/需补描述的层级,键=该级地名,值=描述(可省,写不出不编)。
  */
 export interface SceneReparent {
   node: string[];
@@ -613,14 +703,24 @@ export interface SummaryDelta {
     add?: { kind: 'plan' | 'suspense'; content: string; createdTime?: string; targetTime?: string }[];
     /** 按提示词里展示的短 id(p1/p2…)了结,每项带 outcome/reason 说明怎么了结;裸字符串兼容旧格式 */
     resolve?: PlanResolveItem[];
+    /** 同一未了结事项改期/暂缓/改条件(短 id p1/p2…);同一编号每楼只做一次 update 或 resolve */
+    update?: PlanUpdateItem[];
   };
-  /** 指令型:生活小档案增删改(可选;只记主角明说过/明文揭示的) */
+  /** 指令型:生活小档案增删改(可选;只记主角或主要角色归属明确、明说过/明文揭示的) */
   lifeDetails?: {
     add?: LifeDetailAdd[];
     update?: LifeDetailUpdate[];
     /** 沉降为仅关键词触发(短序号 d1/d2 或稳定 id) */
     archive?: string[];
     /** 删除(短序号 d1/d2 或稳定 id) */
+    remove?: string[];
+  };
+  /** 指令型:了解清单增删改(可选;只记角色亲耳听到/亲眼看到/听人说的主角的事) */
+  knowledge?: {
+    add?: { who: string; text: string }[];
+    /** 短序号 k1/k2 或稳定 id */
+    update?: { id: string; text: string }[];
+    /** 短序号 k1/k2 或稳定 id */
     remove?: string[];
   };
   /**
@@ -674,6 +774,8 @@ export interface StoredDelta {
     add?: { kind: 'plan' | 'suspense'; content: string; createdTime?: string; targetTime?: string }[];
     /** 了结:稳定 plan id(带 outcome/reason);裸字符串兼容旧数据 */
     resolve?: PlanResolveItem[];
+    /** 改期/暂缓:稳定 plan id + 新 content/targetTime */
+    update?: PlanUpdateItem[];
     /** 内部/手动:删除 plan(稳定 id) */
     remove?: string[];
     /** 内部/手动:重新开启已了结 plan(稳定 id) */
@@ -689,5 +791,7 @@ export interface StoredDelta {
     /** 删除(稳定 id) */
     remove?: string[];
   };
+  /** 了解清单:按顺序施加的操作日志(AI 与手动共用) */
+  knowledge?: KnowledgeOp[];
   varOps?: VarOp[];
 }

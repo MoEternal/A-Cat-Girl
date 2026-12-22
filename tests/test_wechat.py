@@ -53,6 +53,8 @@ class FerryServer:
                 response.status = int(self.logged_in)
             elif request.func == pb.FUNC_GET_SELF_WXID:
                 response.str = self.self_id
+            elif request.func == pb.FUNC_GET_CONTACTS:
+                response.contacts.contacts.add(wxid="wxid_admin", code="adminCode")
             elif request.func in {pb.FUNC_SEND_TXT, pb.FUNC_SEND_IMG}:
                 if self.drop_send_reply:
                     continue
@@ -111,6 +113,30 @@ def event_status(client, id):
     with client.app.state.database.session_factory() as session:
         event = session.get(WeChatEvent, f"wxid_bot:{id}")
         return event.status if event else None
+
+
+def test_wechat_fault_notices_are_sent_only_to_super_admins(tmp_path, ferry):
+    async def model(request):
+        return httpx.Response(503, json={"error": {"message": "failure"}})
+
+    with TestClient(create_app(tmp_path / "data", allow_unconfigured_management=True)) as client:
+        configure_model(client)
+        url = "/api/wechat/config"
+        assert client.put(url, json={"faults_admin_only": True}).status_code == 400
+        assert client.put(url, json={"super_admin_ids": ["123@chatroom"]}).status_code == 422
+        client.post("/api/providers", json={"name": "备用", "base_url": "https://backup.test/v1", "model": "backup"})
+        client.app.state.chat_runtime.model_client = OpenAICompatibleClient(transport=httpx.MockTransport(model))
+        connect(client, ferry, group_messages=True, super_admin_ids=["adminCode", "wxid_second", "adminCode"],
+                faults_admin_only=True)
+        assert client.get(url).json()["super_admin_ids"] == ["adminCode", "wxid_second"]
+        ferry.emit(group=True)
+        wait_for(lambda: event_status(client, 1001) == "failed")
+        client.portal.call(client.app.state.wechat_gateway.send_plugin_action, "baibai_book", PluginAction(
+            kind="send_text", payload={"text": "补摘", "conversation_id": "wechat:wxid_bot:group:123@chatroom",
+                                       "backlog_notice": True},
+        ))
+        sent = [r.txt.receiver for r in ferry.requests if r.func == pb.FUNC_SEND_TXT]
+        assert sent == ["wxid_admin", "wxid_second"] * 3
 
 
 def test_config_defaults_validation_and_persistence(tmp_path):

@@ -16,6 +16,8 @@
  */
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import Icon from '@/components/Icon.vue';
+import BbsSelect from '@/components/BbsSelect.vue';
+import { NPC_AFFINITY_FIELDS, affinityLevelFromInput, fmtNpcAffinity } from '@/memory/npcRelations';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { getContext, type STMessage } from '@/st/context';
 import { toast } from '@/st/toast';
@@ -23,7 +25,7 @@ import { getLeaf, leafValid, deleteLeafAt, editLeafFull, planContentById, descri
 import { engineState, floorBackfillState, regenerateFloor, setFloorOmit, summarizeFloor } from '@/memory/engine';
 import { derivedMeta } from '@/memory/store';
 import { ui } from '@/state/ui';
-import type { LeafExtra, StoredDelta, ItemDelta, NpcDelta, VarOp, JsonValue } from '@/memory/types';
+import type { LeafExtra, StoredDelta, ItemDelta, NpcDelta, ProtagonistDelta, ConditionPatch, VarOp, JsonValue } from '@/memory/types';
 
 const props = defineProps<{ floor: number; sig: { tick: number } }>();
 
@@ -121,6 +123,7 @@ const NPC_FIELDS = [
   { key: 'title', draft: 'title', label: '身份' },
   { key: 'age', draft: 'npcAge', label: '年龄' },
   { key: 'relation', draft: 'relation', label: '关系' },
+  { key: 'affinityNote', draft: 'affinityNote', label: '好感说明' },
   { key: 'outfit', draft: 'outfit', label: '着装' },
   { key: 'condition', draft: 'condition', label: '状态' },
   { key: 'desc', draft: 'npcDesc', label: '外貌' },
@@ -128,6 +131,15 @@ const NPC_FIELDS = [
   { key: 'ties', draft: 'ties', label: '人际' },
   { key: 'location', draft: 'npcLoc', label: '位置' },
 ] as const;
+
+/** 旧存档里的伤情片段补丁(新叶子入库前已固化成全文):列出来,重放实际施加了什么才看得见。 */
+function fmtConditionPatch(p: ConditionPatch | undefined): string {
+  if (!p) return '';
+  return [
+    ...(p.replace ?? []).map(op => op.text ? `改${op.id}→${op.text}` : `删${op.id}`),
+    ...(p.add ?? []).map(op => `加:${op.text}`),
+  ].join('；');
+}
 
 // 角色变动:主文本=名(·身份);副文本=delta 里本轮出现的字段。更新 delta 只含被改字段,
 // 故副文本恰好就是「这层楼改了什么」——之前挤在一行还居中,极难读,拆成副行后清爽。
@@ -137,8 +149,12 @@ function fmtNpc(x: NpcDelta): { text: string; sub?: string } {
   // 身份已进主文本(名·身份),副文本从「年龄」起,避免重复
   if (x.age) parts.push(`年龄:${x.age}`);
   if (x.relation) parts.push(`关系:${x.relation}`);
+  const affinity = fmtNpcAffinity(x, true);
+  if (affinity) parts.push(`好感估计:${affinity}`);
   if (x.outfit) parts.push(`着装:${x.outfit}`);
   if (x.condition) parts.push(`状态:${x.condition}`);
+  const patch = fmtConditionPatch(x.conditionPatch);
+  if (patch) parts.push(`状态补丁:${patch}`);
   if (x.desc) parts.push(`外貌:${x.desc}`);
   if (x.personality) parts.push(`性格:${x.personality}`);
   if (x.ties) parts.push(`人际:${x.ties}`);
@@ -169,7 +185,8 @@ const npcTags = computed<Tag[]>(() => {
 const protagonistTags = computed<Tag[]>(() => {
   const protagonist = d.value?.protagonist;
   if (!protagonist) return [];
-  const labels: Record<keyof typeof protagonist, string> = {
+  // conditionPatch 是对象,不走文本键;用 Partial 只列文本键,补丁单独格式化追加。
+  const labels: Partial<Record<keyof ProtagonistDelta, string>> = {
     gender: '性别',
     age: '年龄',
     ageTime: '年龄锚点',
@@ -178,9 +195,11 @@ const protagonistTags = computed<Tag[]>(() => {
     outfit: '着装',
     condition: '状态',
   };
-  const parts = (Object.keys(labels) as Array<keyof typeof protagonist>)
+  const parts = (Object.keys(labels) as Array<keyof ProtagonistDelta>)
     .filter(key => protagonist[key] !== undefined)
     .map(key => `${labels[key]}:${protagonist[key] || '(清空)'}`);
+  const patch = fmtConditionPatch(protagonist.conditionPatch);
+  if (patch) parts.push(`状态补丁:${patch}`);
   if (!parts.length) return [];
   return [{
     key: 'protagonist:update:0',
@@ -216,6 +235,11 @@ const planTags = computed<Tag[]>(() => {
     const verb = oc === 'done' ? '达成' : oc === 'cancelled' ? '取消' : oc === 'failed' ? '失败' : '了结';
     const reason = typeof r === 'string' ? '' : (r.reason?.trim() ?? '');
     out.push({ key: `plan:resolve:${i}`, op: 'resolve', bucket: 'resolve', idx: i, text: planLabel(verb, id), sub: reason || undefined, editable: false });
+  });
+  // update 此前不显示:改过的内容/期限在楼层面板里无从查起,也删不掉
+  (pl.update ?? []).forEach((u, i) => {
+    const sub = [u.content && `内容:${u.content}`, u.targetTime !== undefined && `期限:${u.targetTime || '(清除)'}`].filter(Boolean).join(' · ');
+    out.push({ key: `plan:update:${i}`, op: 'update', bucket: 'update', idx: i, text: planLabel('更新', u.id), sub: sub || undefined, editable: false });
   });
   (pl.reopen ?? []).forEach((id, i) => out.push({ key: `plan:reopen:${i}`, op: 'reopen', bucket: 'reopen', idx: i, text: planLabel('重启', id), editable: false }));
   (pl.remove ?? []).forEach((id, i) => out.push({ key: `plan:remove:${i}`, op: 'remove', bucket: 'remove', idx: i, text: planLabel('删除', id), editable: false }));
@@ -271,6 +295,7 @@ const edit = reactive<{
   text: string; timeStart: string; timeEnd: string; location: string;
   name: string; qty: string; desc: string; content: string;
   title: string; npcAge: string; relation: string; ties: string; outfit: string; condition: string; npcDesc: string; personality: string; npcLoc: string;
+  affinityInner: string; affinityOuter: string; affinityNote: string;
   varPath: string; varKey: string; varValue: string; varDelta: string;
 }>({
   text: '',
@@ -284,6 +309,9 @@ const edit = reactive<{
   title: '',
   npcAge: '',
   relation: '',
+  affinityInner: '',
+  affinityOuter: '',
+  affinityNote: '',
   ties: '',
   outfit: '',
   condition: '',
@@ -402,18 +430,21 @@ function saveLoc() {
 // 当前正在编辑的角色 tag,本轮实际存在的字段(供模板按需渲染)。
 // 关键:update delta 只含本轮改动的字段——若把全部字段都渲染成空框,用户会误以为「这角色没有这些数据」,
 // 其实只是本轮没改。故只渲染 delta 里已存在(!== undefined)的字段;新增(add)则给全字段以便补全。
-const npcEditFields = computed(() => {
+const editingNpcDelta = computed(() => {
   const key = editKey.value;
-  if (!key || !key.startsWith('npc:')) return [];
+  if (!key?.startsWith('npc:')) return undefined;
   const [, bucket, idxStr] = key.split(':');
-  if (bucket === 'remove') return [];
-  const idx = Number(idxStr);
-  const x = (bucket === 'add' ? d.value?.npcs?.add : d.value?.npcs?.update)?.[idx];
-  if (!x) return [];
-  // add 是新登场角色,允许补全所有字段;update 只暴露本轮已带的字段
-  if (bucket === 'add') return NPC_FIELDS;
-  const rec = x as unknown as Record<string, unknown>;
-  return NPC_FIELDS.filter(f => rec[f.key] !== undefined);
+  return (bucket === 'add' ? d.value?.npcs?.add : bucket === 'update' ? d.value?.npcs?.update : undefined)?.[Number(idxStr)];
+});
+const npcEditFields = computed(() => {
+  const npc = editingNpcDelta.value;
+  // 带旧片段补丁的条目也露出状态栏:填全文即可覆盖该补丁
+  return npc ? NPC_FIELDS.filter(f => editKey.value?.startsWith('npc:add:') || npc[f.key] !== undefined
+    || (f.key === 'condition' && !!npc.conditionPatch)) : [];
+});
+const npcAffinityEditFields = computed(() => {
+  const npc = editingNpcDelta.value;
+  return npc ? NPC_AFFINITY_FIELDS.filter(f => editKey.value?.startsWith('npc:add:') || npc[f.key] !== undefined) : [];
 });
 
 /* —— 物品 / 角色 / 计划 就地改字段 —— */
@@ -429,6 +460,9 @@ function editTag(tag: Tag) {
   edit.title = '';
   edit.npcAge = '';
   edit.relation = '';
+  edit.affinityInner = '';
+  edit.affinityOuter = '';
+  edit.affinityNote = '';
   edit.ties = '';
   edit.outfit = '';
   edit.condition = '';
@@ -457,6 +491,9 @@ function editTag(tag: Tag) {
       edit.title = x?.title ?? '';
       edit.npcAge = x?.age ?? '';
       edit.relation = x?.relation ?? '';
+      edit.affinityInner = x?.affinityInner == null ? '' : String(x.affinityInner);
+      edit.affinityOuter = x?.affinityOuter == null ? '' : String(x.affinityOuter);
+      edit.affinityNote = x?.affinityNote ?? '';
       edit.ties = x?.ties ?? '';
       edit.outfit = x?.outfit ?? '';
       edit.condition = x?.condition ?? '';
@@ -511,8 +548,17 @@ function saveTag(tag: Tag) {
           const prevAge = x.age;
           for (const f of NPC_FIELDS) {
             const t = (edit[f.draft] as string).trim();
-            if (t) rec[f.key] = t;
+            // 好感说明的空字符串是显式清空;省略才是保留上一层,不能混用。
+            if (t || (f.key === 'affinityNote' && x.affinityNote !== undefined)) rec[f.key] = t;
             else delete rec[f.key];
+          }
+          // 手写了状态全文,旧存档的片段补丁随之作废(重放时全文优先,这里顺手清掉免得误导)
+          if (x.condition !== undefined) delete x.conditionPatch;
+          for (const { key } of NPC_AFFINITY_FIELDS) {
+            // update 未提供的一侧必须继续省略,不能因编辑另一侧而写成未知。
+            if (x[key] !== undefined || (tag.bucket === 'add' && edit[key] !== '')) {
+              x[key] = affinityLevelFromInput(edit[key]);
+            }
           }
           // 年龄被改动时清掉 delta 里可能残留的旧锚点(手动编辑写入的 ageTime),
           // 让重放按本叶子时间盖新锚点;没改则保留原锚点不动。
@@ -772,6 +818,10 @@ const groups = computed(() => [
                             <span class="bbs-fp-nlabel">名称</span>
                             <textarea :ref="setFocus" v-model="edit.name" rows="1" class="bbs-input bbs-fp-nfield" placeholder="名称" @input="onTextInput" @keydown="onFieldKeydown"></textarea>
                           </label>
+                          <div v-for="f in npcAffinityEditFields" :key="f.key" class="bbs-fp-nrow">
+                            <span class="bbs-fp-nlabel">{{ f.label }}</span>
+                            <BbsSelect v-model="edit[f.key]" :options="f.options" :aria-label="f.label" class="bbs-fp-nfield" />
+                          </div>
                           <label v-for="f in npcEditFields" :key="f.draft" class="bbs-fp-nrow">
                             <span class="bbs-fp-nlabel">{{ f.label }}</span>
                             <textarea v-model="edit[f.draft]" rows="1" class="bbs-input bbs-fp-nfield" :placeholder="f.label" @input="onTextInput" @keydown="onFieldKeydown"></textarea>

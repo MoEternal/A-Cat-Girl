@@ -53,6 +53,7 @@ class ProviderCreate(BaseModel):
     model: str = Field(default="", max_length=160)
     api_key: str = Field(default="", max_length=4000)
     priority: int | None = Field(default=None, ge=1, le=10000)
+    timeout_seconds: int = Field(default=300, ge=5, le=600)
     enabled: bool = True
 
 
@@ -67,6 +68,7 @@ class ProviderUpdate(BaseModel):
     model: str | None = Field(default=None, max_length=160)
     api_key: str | None = Field(default=None, max_length=4000)
     priority: int | None = Field(default=None, ge=1, le=10000)
+    timeout_seconds: int | None = Field(default=None, ge=5, le=600)
     enabled: bool | None = None
 
 
@@ -81,6 +83,7 @@ class ProviderOut(BaseModel):
     api_key_configured: bool
     api_key_masked: str
     priority: int
+    timeout_seconds: int
     enabled: bool
     is_active: bool
     created_at: datetime
@@ -666,7 +669,16 @@ class WeChatConfigUpdate(BaseModel):
     group_messages: bool = False
     private_allowlist: list[str] = Field(default_factory=list, max_length=1000)
     group_allowlist: list[str] = Field(default_factory=list, max_length=1000)
+    super_admin_ids: list[str] = Field(default_factory=list, max_length=1000)
+    faults_admin_only: bool = False
     api_timeout_seconds: int = Field(default=15, ge=3, le=120)
+
+    @field_validator("super_admin_ids")
+    @classmethod
+    def validate_wechat_admins(cls, values: list[str]) -> list[str]:
+        if any("@" in value for value in values):
+            raise ValueError("超级管理员必须是个人微信号或 wxid")
+        return cls.validate_wechat_ids(values)
 
     @field_validator("host")
     @classmethod
@@ -716,9 +728,11 @@ class OneBotConfigUpdate(BaseModel):
     group_messages: bool | None = None
     private_allowlist: list[str] | None = Field(default=None, max_length=1000)
     group_allowlist: list[str] | None = Field(default=None, max_length=1000)
+    super_admin_ids: list[str] | None = Field(default=None, max_length=1000)
+    faults_admin_only: bool | None = None
     api_timeout_seconds: int | None = Field(default=None, ge=3, le=120)
 
-    @field_validator("private_allowlist", "group_allowlist")
+    @field_validator("private_allowlist", "group_allowlist", "super_admin_ids")
     @classmethod
     def validate_qq_ids(cls, values: list[str] | None) -> list[str] | None:
         if values is None:
@@ -758,6 +772,8 @@ class OneBotConfigOut(BaseModel):
     group_messages: bool
     private_allowlist: list[str]
     group_allowlist: list[str]
+    super_admin_ids: list[str]
+    faults_admin_only: bool
     api_timeout_seconds: int
     created_at: datetime
     updated_at: datetime

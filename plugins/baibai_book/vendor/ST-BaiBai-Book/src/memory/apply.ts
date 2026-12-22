@@ -1,14 +1,20 @@
 import { apiSettings } from '@/api/settings';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { fmtItemLogInline } from './prompts';
-import { mergeLifeDetailsOp, normalizeLifeDetailText } from './lifeDetails';
+import { lifeDetailSubject, mergeLifeDetailsOp, sameLifeDetail } from './lifeDetails';
+import { applyKnowledgeOps, cleanKnowledgeOps, finalizeKnowledge, knowledgeOf } from './knowledge';
 import { mergeProtagonistDelta } from './protagonist';
+import { applyNpcAffinity, cleanNpcAffinityLevel } from './npcRelations';
 import { memory, recomputeDerived, saveMemory, scheduleLeafFlush } from './store';
 import { readItemsTagText, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { scheduleVectorIndex } from './vector';
 import { invalidateRecallCache } from './vector/cache';
+import { applyConditionPatch, hasConditionPatchContent, stripConditionFragmentIds } from './conditionPatch';
 import { createEmptyMemory } from './types';
-import type { BaibaiMemory, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, LifeDetailAdd, LifeDetailUpdate, MemLifeDetail, MemNpc, MemPlan, MemScene, MemSummary, NpcDelta, PlanResolveItem, ProtagonistDelta, SceneDelta, SceneFocus, SceneOp, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
+import type { BaibaiMemory, ConditionPatch, ConditionPatchOp, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, LifeDetailAdd, LifeDetailUpdate, MemLifeDetail, MemNpc, MemPlan, MemScene, MemSummary, NpcAffinity, NpcDelta, NpcPresence, PlanResolveItem, PlanUpdateItem, ProtagonistDelta, SceneDelta, SceneFocus, SceneOp, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
+
+// 供既有调用方继续从 apply 取在场类型;定义在 types.ts 与名册展示共用。
+export type { NpcPresence } from './types';
 
 let idSeq = 0;
 /** 生成稳定唯一 id(不依赖 random;时间走 nowMs 便于测试注入) */
@@ -112,15 +118,24 @@ function cleanItemList(v: unknown): ItemDelta[] {
   return arr(v).map(cleanItemDelta).filter((x): x is ItemDelta => !!x);
 }
 
-function cleanSceneDelta(raw: unknown): SceneDelta | null {
+/**
+ * 建点宽、描述严:add 可不带 desc(写不出稳定特征就只建节点,不逼模型为过门槛编描述);
+ * update 须带 desc,空字符串=清除错填的描述(节点保留),不带 desc 的 update 无事可做,丢弃。
+ */
+function cleanSceneDelta(raw: unknown, op: 'add' | 'update'): SceneDelta | null {
   if (!isRecord(raw)) return null;
   const path = cleanPath(raw.path);
-  const desc = optText(raw.desc);
-  return path.length && desc ? { path, desc } : null;
+  if (!path.length) return null;
+  if (op === 'add') {
+    const desc = optText(raw.desc);
+    return desc ? { path, desc } : { path };
+  }
+  const desc = patchText(raw.desc);
+  return desc === undefined ? null : { path, desc };
 }
 
-function cleanSceneList(v: unknown): SceneDelta[] {
-  return arr(v).map(cleanSceneDelta).filter((x): x is SceneDelta => !!x);
+function cleanSceneList(v: unknown, op: 'add' | 'update'): SceneDelta[] {
+  return arr(v).map(x => cleanSceneDelta(x, op)).filter((x): x is SceneDelta => !!x);
 }
 
 function cleanSceneReparent(raw: unknown): SceneReparent | null {
@@ -146,7 +161,7 @@ function cleanSceneReparentList(v: unknown): SceneReparent[] {
 function cleanSceneOp(raw: unknown): SceneOp | null {
   if (!isRecord(raw)) return null;
   if (raw.op === 'add' || raw.op === 'update') {
-    const entry = cleanSceneDelta(raw);
+    const entry = cleanSceneDelta(raw, raw.op);
     return entry ? { op: raw.op, ...entry } : null;
   }
   if (raw.op === 'reparent') {
@@ -164,35 +179,80 @@ function cleanSceneOpList(v: unknown): SceneOp[] {
   return arr(v).map(cleanSceneOp).filter((x): x is SceneOp => !!x);
 }
 
-function cleanNpcDelta(raw: unknown): NpcDelta | null {
+/**
+ * 旧存档(v0.17 编号协议)里的伤情补丁,仅供重放。入库时已被当年的清洗器洗过:
+ * 编号都是小写 cN、text 都是字符串(空串=删该片段),这里只做形状校验。
+ */
+function cleanConditionPatchOp(raw: unknown, requireId: boolean): ConditionPatchOp | null {
+  if (!isRecord(raw) || typeof raw.text !== 'string') return null;
+  const text = raw.text.trim();
+  if (!requireId) return text ? { text } : null;
+  const id = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
+  return /^c\d+$/.test(id) ? { id, text } : null;
+}
+
+function cleanConditionPatch(raw: unknown): ConditionPatch | undefined {
+  if (!isRecord(raw)) return undefined;
+  const replace = arr(raw.replace).map(x => cleanConditionPatchOp(x, true)).filter((x): x is ConditionPatchOp => !!x);
+  const add = arr(raw.add).map(x => cleanConditionPatchOp(x, false)).filter((x): x is ConditionPatchOp => !!x);
+  if (!replace.length && !add.length) return undefined;
+  const out: ConditionPatch = {};
+  if (replace.length) out.replace = replace;
+  if (add.length) out.add = add;
+  return out;
+}
+
+/** condition 全文:剥掉旧存档里抄进去的 `[cN]` 编号;省略=undefined、空串=清空的语义不变。 */
+function cleanConditionText(v: unknown): string | undefined {
+  const text = patchText(v);
+  return text === undefined ? undefined : stripConditionFragmentIds(text);
+}
+
+// v0.17 的 locationEvidence 硬关卡已撤:模型引文常与正文对不上,合法定位被静默丢弃,NPC 位置越记越少。
+// 旧习惯多给的 locationEvidence 不在下方白名单里,自然不入库。
+function cleanNpcDelta(raw: unknown, stored = false): NpcDelta | null {
   if (!isRecord(raw)) {
     const name = scalarText(raw);
     return name ? { name } : null;
   }
   const name = namedText(raw, ['name', 'npc', 'id']);
   if (!name) return null;
-  return {
+  const conditionPatch = cleanConditionPatch(raw.conditionPatch);
+  const condition = cleanConditionText(raw.condition);
+  // 档案层空字符串=明确清除。外貌/关系/身份提示词教了模型用空串清错填,两路都收;
+  // 性别/年龄/人际/性格没教,模型给空串多是占位,只在重放已入库的 delta 时收(那是手动删空写进叶子的)
+  const archiveText = stored ? patchText : optText;
+  const out: NpcDelta = {
     name,
-    gender: optText(raw.gender),
-    age: optText(raw.age),
+    gender: archiveText(raw.gender),
+    age: archiveText(raw.age),
     ageTime: optText(raw.ageTime),
-    relation: optText(raw.relation),
-    ties: optText(raw.ties),
-    title: optText(raw.title),
-    desc: optText(raw.desc),
-    personality: optText(raw.personality),
+    relation: patchText(raw.relation),
+    affinityInner: cleanNpcAffinityLevel(raw.affinityInner),
+    affinityOuter: cleanNpcAffinityLevel(raw.affinityOuter),
+    affinityNote: patchText(raw.affinityNote),
+    ties: archiveText(raw.ties),
+    title: patchText(raw.title),
+    desc: patchText(raw.desc),
+    personality: archiveText(raw.personality),
     // 即时层(覆盖型快照)用 patchText:省略=保持旧值,空字符串=明确清空(痊愈/脱下)。
     // 与 cleanProtagonistDelta 同语义;optText 会把空串洗成 undefined,导致永远无法清空。
     outfit: patchText(raw.outfit),
-    condition: patchText(raw.condition),
+    condition,
     important: optBool(raw.important),
     follow: optBool(raw.follow),
-    location: optText(raw.location),
+    // 同 outfit/condition 的补丁语义:省略=保持旧值,空字符串=明确清空(离场且去向未明 → 所在不明)。
+    // 此前用 optText 会把空串洗成 undefined,导致 AI 无法清掉旧地点、离场后仍被判为在场。
+    location: patchText(raw.location),
   };
+  // 伤情补丁只认旧存档(重放时 stored=true);新输出已改回全文覆盖,模型再给补丁也不收,
+  // 免得原样入库后编号随前面楼层变动而错位。全文与补丁同给时以全文为准(补丁编号对应的是旧片段)。
+  if (stored && conditionPatch && condition === undefined) out.conditionPatch = conditionPatch;
+  return out;
 }
 
-function cleanNpcList(v: unknown): NpcDelta[] {
-  return arr(v).map(cleanNpcDelta).filter((x): x is NpcDelta => !!x);
+function cleanNpcList(v: unknown, stored = false): NpcDelta[] {
+  return arr(v).map(x => cleanNpcDelta(x, stored)).filter((x): x is NpcDelta => !!x);
 }
 
 /**
@@ -224,6 +284,8 @@ function cleanLifeDetailAdd(raw: unknown): LifeDetailAdd | null {
   const text = optText(raw.text);
   if (!text) return null;
   const out: LifeDetailAdd = { text };
+  const subject = typeof raw.subject === 'string' ? raw.subject.trim() : '';
+  if (subject) out.subject = subject;
   const topics = cleanTextList(raw.topics).slice(0, 3);
   if (topics.length) out.topics = topics;
   const anchors = cleanTextList(raw.anchors).slice(0, 5);
@@ -242,6 +304,8 @@ function cleanLifeDetailUpdate(raw: unknown): (LifeDetailUpdate & { tier?: 'pinn
   const id = optText(raw.id);
   if (!id) return null;
   const out: LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' } = { id };
+  const subject = typeof raw.subject === 'string' ? raw.subject.trim() : '';
+  if (subject) out.subject = subject;
   const text = optText(raw.text);
   if (text) out.text = text;
   if (raw.topics !== undefined) out.topics = cleanTextList(raw.topics).slice(0, 3);
@@ -255,13 +319,18 @@ function cleanLifeDetailUpdateList(v: unknown): (LifeDetailUpdate & { tier?: 'pi
   return arr(v).map(cleanLifeDetailUpdate).filter((x): x is LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' } => !!x);
 }
 
-function cleanProtagonistDelta(raw: unknown): ProtagonistDelta | null {
+function cleanProtagonistDelta(raw: unknown, legacyPatch = false): ProtagonistDelta | null {
   if (!isRecord(raw)) return null;
   const out: ProtagonistDelta = {};
-  for (const key of ['gender', 'age', 'ageTime', 'identity', 'appearance', 'outfit', 'condition'] as const) {
+  for (const key of ['gender', 'age', 'ageTime', 'identity', 'appearance', 'outfit'] as const) {
     const value = patchText(raw[key]);
     if (value !== undefined) out[key] = value;
   }
+  const condition = cleanConditionText(raw.condition);
+  if (condition !== undefined) out.condition = condition;
+  // 伤情补丁只认旧存档、全文优先,理由同 cleanNpcDelta。
+  const conditionPatch = cleanConditionPatch(raw.conditionPatch);
+  if (legacyPatch && conditionPatch && condition === undefined) out.conditionPatch = conditionPatch;
   return Object.keys(out).length ? out : null;
 }
 
@@ -301,6 +370,23 @@ function cleanStoredPlanResolveList(v: unknown): PlanResolveItem[] {
   return arr(v).map(cleanStoredPlanResolve).filter((x): x is PlanResolveItem => !!x);
 }
 
+/** 清洗改期/暂缓项(StoredDelta 里 id 已是稳定 plan id)。content/targetTime 至少给一个。 */
+function cleanStoredPlanUpdate(raw: unknown): PlanUpdateItem | null {
+  if (!isRecord(raw)) return null;
+  const id = namedText(raw, ['id', 'planId', 'ref']);
+  if (!id) return null;
+  const out: PlanUpdateItem = { id };
+  const content = optText(raw.content);
+  if (content) out.content = content;
+  if (raw.targetTime !== undefined) out.targetTime = typeof raw.targetTime === 'string' ? raw.targetTime.trim() : '';
+  if (out.content === undefined && out.targetTime === undefined) return null;
+  return out;
+}
+
+function cleanStoredPlanUpdateList(v: unknown): PlanUpdateItem[] {
+  return arr(v).map(cleanStoredPlanUpdate).filter((x): x is PlanUpdateItem => !!x);
+}
+
 function cleanStoredDelta(raw: StoredDelta): StoredDelta {
   if (!isRecord(raw)) return {};
   const out: StoredDelta = {};
@@ -312,7 +398,7 @@ function cleanStoredDelta(raw: StoredDelta): StoredDelta {
   if (raw.locationPath !== undefined) out.locationPath = locationPath;
   const sceneFocus = cleanSceneFocus(raw.sceneFocus);
   if (sceneFocus !== undefined) out.sceneFocus = sceneFocus;
-  const protagonist = cleanProtagonistDelta(raw.protagonist);
+  const protagonist = cleanProtagonistDelta(raw.protagonist, true);
   if (protagonist) out.protagonist = protagonist;
 
   if (isRecord(raw.items)) {
@@ -328,8 +414,8 @@ function cleanStoredDelta(raw: StoredDelta): StoredDelta {
 
   if (isRecord(raw.scenes)) {
     const scenes: NonNullable<StoredDelta['scenes']> = {};
-    const add = cleanSceneList(raw.scenes.add);
-    const update = cleanSceneList(raw.scenes.update);
+    const add = cleanSceneList(raw.scenes.add, 'add');
+    const update = cleanSceneList(raw.scenes.update, 'update');
     const reparent = cleanSceneReparentList(raw.scenes.reparent);
     const remove = arr(raw.scenes.remove).map(cleanPath).filter(p => p.length);
     const ops = cleanSceneOpList(raw.scenes.ops);
@@ -343,8 +429,8 @@ function cleanStoredDelta(raw: StoredDelta): StoredDelta {
 
   if (isRecord(raw.npcs)) {
     const npcs: NonNullable<StoredDelta['npcs']> = {};
-    const add = cleanNpcList(raw.npcs.add);
-    const update = cleanNpcList(raw.npcs.update);
+    const add = cleanNpcList(raw.npcs.add, true);
+    const update = cleanNpcList(raw.npcs.update, true);
     const remove = cleanTextList(raw.npcs.remove, ['name', 'npc', 'id']);
     if (add.length) npcs.add = add;
     if (update.length) npcs.update = update;
@@ -356,10 +442,12 @@ function cleanStoredDelta(raw: StoredDelta): StoredDelta {
     const plans: NonNullable<StoredDelta['plans']> = {};
     const add = cleanPlanAddList(raw.plans.add);
     const resolve = cleanStoredPlanResolveList(raw.plans.resolve);
+    const update = cleanStoredPlanUpdateList(raw.plans.update);
     const remove = cleanTextList(raw.plans.remove, ['id', 'planId']);
     const reopen = cleanTextList(raw.plans.reopen, ['id', 'planId']);
     if (add.length) plans.add = add;
     if (resolve.length) plans.resolve = resolve;
+    if (update.length) plans.update = update;
     if (remove.length) plans.remove = remove;
     if (reopen.length) plans.reopen = reopen;
     if (Object.keys(plans).length) out.plans = plans;
@@ -377,6 +465,9 @@ function cleanStoredDelta(raw: StoredDelta): StoredDelta {
     if (remove.length) lifeDetails.remove = remove;
     if (Object.keys(lifeDetails).length) out.lifeDetails = lifeDetails;
   }
+
+  const knowledge = cleanKnowledgeOps(raw.knowledge);
+  if (knowledge.length) out.knowledge = knowledge;
 
   const varOps = finalizeVarOps(raw.varOps);
   if (varOps.length) out.varOps = varOps;
@@ -581,8 +672,6 @@ export function sceneRelation(pPath: string[], nPath: string[]): SceneRel {
   return p - common === 1 ? 'near' : 'far';               // 旁支:共享直接父才算近
 }
 
-export type NpcPresence = 'present' | 'nearby' | 'absent';
-
 /**
  * NPC 在场分档的**唯一权威**:注入端(inject.ts)与 NPC 页(pages/npcs)都调它,杜绝两套逻辑漂移
  * (NPC 页曾复刻旧逻辑、又没用 locationPath,把主角误定位到同名旁支节点、错判在场——正是本函数要根治的)。
@@ -712,6 +801,9 @@ function applyPlacement(it: { carried?: boolean; location?: string }, src: ItemD
 /**
  * 把 delta 里的随行/所在地信息施加到 NPC 上(仅在 delta 明确给了才覆盖,last-write-wins)。
  * follow=true 时清掉 location(随行 NPC 无固定所在地);follow=false 时保留/采用 location。
+ * location 为空字符串时表示「所在不明」,只清掉旧地点让定点 NPC 不再判在场;
+ * **绝不动 follow**——随行角色本就不需要 location,模型可能顺手写空串,
+ * 是否离队只能由显式 follow 决定,否则会把随行同伴误判成离场(同时清空两样会大范围误伤)。
  * 与物品 applyPlacement 同构(carried↔follow)。
  */
 function applyNpcPlacement(n: { follow?: boolean; location?: string }, src: NpcDelta): void {
@@ -724,6 +816,11 @@ function applyNpcPlacement(n: { follow?: boolean; location?: string }, src: NpcD
     if (loc) {
       n.location = loc;
       if (n.follow === undefined) n.follow = false; // 给了所在地即视为定点
+    } else {
+      // 空字符串=所在不明:清掉旧地点,避免继续判在场。
+      // 不改 follow:模型认为「随行就不必填 location」而顺手写空串时,
+      // 不能因此把随行同伴取消掉(要离队必须显式 follow:false)。
+      n.location = undefined;
     }
   }
 }
@@ -736,6 +833,10 @@ function applyNpcPlacement(n: { follow?: boolean; location?: string }, src: NpcD
 function applyNpcState(n: { outfit?: string; condition?: string; important?: boolean }, src: NpcDelta): void {
   if (typeof src.outfit === 'string') n.outfit = src.outfit.trim() || undefined;
   if (typeof src.condition === 'string') n.condition = src.condition.trim() || undefined;
+  // 旧存档的伤情补丁:未列入 replace 的旧片段保留(新输出已改回全文覆盖)。
+  if (src.conditionPatch && hasConditionPatchContent(src.conditionPatch)) {
+    n.condition = applyConditionPatch(n.condition, src.conditionPatch);
+  }
   if (typeof src.important === 'boolean') n.important = src.important || undefined;
 }
 
@@ -760,6 +861,10 @@ function applyProtagonistState(target: BaibaiMemory['protagonist'], src: Protago
   for (const key of ['gender', 'identity', 'appearance', 'outfit', 'condition'] as const) {
     if (typeof src[key] === 'string') target[key] = src[key]!.trim() || undefined;
   }
+  // 旧存档的伤情补丁:只改指定片段(新输出已改回全文覆盖)。
+  if (src.conditionPatch && hasConditionPatchContent(src.conditionPatch)) {
+    target.condition = applyConditionPatch(target.condition, src.conditionPatch);
+  }
   applyAge(target, src, storyTime);
 }
 
@@ -767,11 +872,15 @@ function applyProtagonistState(target: BaibaiMemory['protagonist'], src: Protago
  * 逐级 upsert 一条场景路径到派生场景树。
  * 遍历 path 的每个前缀确保每级节点存在(缺则创建,父 id 由上一级前缀算出);
  * 仅**最末级**节点采用 desc(setDesc 为真=update 覆盖;否则 add 仅在原本无描述时补)。
+ * update 给空串=清除错填的描述,节点保留;add 不带 desc 只建节点。
  * 父子关系由确定性 id 隐式成立,无需 childIds。
  */
 function upsertScenePath(mem: BaibaiMemory, path: string[], desc: string | undefined, setDesc: boolean, t: number): void {
   const clean = normScenePath(path);
   if (!clean.length) return;
+  const text = desc?.trim() ?? '';
+  // update 的空描述只用来清除已有节点的描述,不为此新建节点
+  if (setDesc && !text && !mem.scenes.some(s => s.id === sceneId(clean))) return;
   for (let depth = 1; depth <= clean.length; depth++) {
     const prefix = clean.slice(0, depth);
     const id = sceneId(prefix);
@@ -784,12 +893,15 @@ function upsertScenePath(mem: BaibaiMemory, path: string[], desc: string | undef
         name: prefix[prefix.length - 1],
         path: prefix,
         parentId,
-        desc: isLeafLevel ? desc?.trim() || undefined : undefined,
+        desc: isLeafLevel ? text || undefined : undefined,
         createdAt: t,
         updatedAt: t,
       });
-    } else if (isLeafLevel && desc?.trim()) {
-      if (setDesc || !node.desc) node.desc = desc.trim(); // update 覆盖;add 仅补空
+    } else if (isLeafLevel && text) {
+      if (setDesc || !node.desc) node.desc = text; // update 覆盖;add 仅补空
+      node.updatedAt = t;
+    } else if (isLeafLevel && setDesc && desc !== undefined && node.desc) {
+      node.desc = undefined;
       node.updatedAt = t;
     }
   }
@@ -1254,6 +1366,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
         if (add.title && !ex.title) ex.title = add.title.trim();
         if (add.desc && !ex.desc) ex.desc = add.desc.trim();
         if (add.personality && !ex.personality) ex.personality = add.personality.trim();
+        applyNpcAffinity(ex, add, true);
         applyNpcState(ex, add);
         applyNpcPlacement(ex, add);
         ex.updatedAt = t;
@@ -1270,6 +1383,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
           createdAt: t,
           updatedAt: t,
         };
+        applyNpcAffinity(npc, add);
         applyAge(npc, add, npcTime);
         applyNpcState(npc, add);
         applyNpcPlacement(npc, add);
@@ -1295,13 +1409,13 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
         };
         mem.npcs.push(n);
       }
-      if (upd.gender) n.gender = upd.gender.trim();
-      applyAge(n, upd, npcTime); // 年龄覆盖 + 锚点自动刷新(过生日/纠正)
-      if (upd.relation) n.relation = upd.relation.trim();
-      if (upd.ties) n.ties = upd.ties.trim();
-      if (upd.title) n.title = upd.title.trim();
-      if (upd.desc) n.desc = upd.desc.trim();
-      if (upd.personality) n.personality = upd.personality.trim();
+      // 档案层空字符串=明确清除(纠正错填/手动删空),省略=保持;旧的 if (upd.x) 把空串当没写,永远清不掉
+      for (const key of ['gender', 'relation', 'ties', 'title', 'desc', 'personality'] as const) {
+        const v = upd[key];
+        if (typeof v === 'string') n[key] = v.trim() || undefined;
+      }
+      applyAge(n, upd, npcTime); // 年龄覆盖 + 锚点自动刷新(过生日/纠正);空串同样清除
+      applyNpcAffinity(n, upd); // 两侧独立覆盖,不做累加或自动联动
       applyNpcState(n, upd); // 即时层(着装/状态/重要性)覆盖刷新
       applyNpcPlacement(n, upd); // 随行/所在地变更(NPC 移动)
       n.updatedAt = t;
@@ -1342,6 +1456,13 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
         }
       }
     }
+    // 改期/暂缓:只整体更新仍存在事项的 content/targetTime;targetTime 空串=撤销旧期限而新期未定
+    for (const u of d.plans.update ?? []) {
+      const p = mem.plans.find(x => x.id === u.id);
+      if (!p) continue;
+      if (typeof u.content === 'string' && u.content.trim()) p.content = u.content.trim();
+      if (u.targetTime !== undefined) p.targetTime = u.targetTime.trim() || undefined;
+    }
     for (const pid of d.plans.reopen ?? []) {
       const p = mem.plans.find(x => x.id === pid);
       if (p) {
@@ -1362,8 +1483,8 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     (d.lifeDetails.add ?? []).forEach((add, i) => {
       const text = add.text?.trim();
       if (!text) return;
-      // 同规范化文本已存在 → 不产生重复行;但把新带的 topics/anchors/until 合并进既有条(补充信息不丢)
-      const dup = mem.lifeDetails.find(x => normalizeLifeDetailText(x.text) === normalizeLifeDetailText(text));
+      // 同人物的同规范化文本已存在 → 不产生重复行;但把新带的 topics/anchors/until 合并进既有条(补充信息不丢)
+      const dup = mem.lifeDetails.find(x => sameLifeDetail(x, add));
       if (dup) {
         if (add.topics?.length) dup.topics = add.topics.slice(0, 3);
         if (add.anchors?.length) dup.anchors = add.anchors.slice(0, 5);
@@ -1372,6 +1493,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
       }
       mem.lifeDetails.push({
         id: detailId(leaf.id, i),
+        subject: lifeDetailSubject(add),
         text,
         topics: (add.topics ?? []).slice(0, 3),
         anchors: (add.anchors ?? []).slice(0, 5),
@@ -1384,6 +1506,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     for (const upd of d.lifeDetails.update ?? []) {
       const det = mem.lifeDetails.find(x => x.id === upd.id);
       if (!det) continue;
+      if (upd.subject?.trim()) det.subject = upd.subject.trim();
       if (upd.text?.trim()) det.text = upd.text.trim();
       if (upd.topics) det.topics = upd.topics.slice(0, 3);
       if (upd.anchors) det.anchors = upd.anchors.slice(0, 5);
@@ -1400,6 +1523,9 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     }
   }
 
+  // 了解清单:有序日志按原顺序施加,id 按操作序号确定,重放幂等
+  if (d.knowledge?.length) applyKnowledgeOps(mem.knowledge, d.knowledge, { id: leaf.id, createdAt: t, time: logTime });
+
   // 自定义变量:按顺序把本楼路径命令施加到 JSON 状态
   if (d.varOps?.length) applyVarOps(mem.vars, d.varOps);
 }
@@ -1413,7 +1539,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
 export function deriveMemory(
   chat: STMessage[] | null,
   upToExclusive?: number,
-): Pick<BaibaiMemory, 'state' | 'protagonist' | 'items' | 'plans' | 'scenes' | 'npcs' | 'itemLog' | 'lifeDetails' | 'vars'> {
+): Pick<BaibaiMemory, 'state' | 'protagonist' | 'items' | 'plans' | 'scenes' | 'npcs' | 'itemLog' | 'lifeDetails' | 'knowledge' | 'vars'> {
   const mem = createEmptyMemory();
   // 变量从三层合并模板起算(无 chat 也返回初始状态);seed 时展开模板里的 ST 宏({{user}} 等)
   mem.vars = expandVarMacros(mergeTemplates(memory.varTemplates));
@@ -1425,7 +1551,7 @@ export function deriveMemory(
       time: typeof memory.seedDelta.time === 'string' ? memory.seedDelta.time : '',
     });
   }
-  if (!chat) return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };
+  if (!chat) return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, knowledge: mem.knowledge, vars: mem.vars };
   const end = typeof upToExclusive === 'number' ? Math.min(upToExclusive, chat.length) : chat.length;
   for (let i = 0; i < end; i++) {
     if (chat[i]?.extra?.bbs_omit) continue; // 番外楼:不参与派生重放
@@ -1437,7 +1563,7 @@ export function deriveMemory(
   }
   // 只留最近若干条变动(注入/喂模型够用即可,省 token)
   if (mem.itemLog.length > ITEM_LOG_KEEP) mem.itemLog = mem.itemLog.slice(-ITEM_LOG_KEEP);
-  return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };
+  return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, knowledge: mem.knowledge, vars: mem.vars };
 }
 
 /** 变动日志保留的最近条数(注入与喂摘要共用)。 */
@@ -1563,16 +1689,25 @@ function parseShortRef(ref: string): number | null {
 /**
  * 把 AI 返回的 SummaryDelta 固化成可持久化的 StoredDelta。
  * 关键:plans.resolve 的运行期短序号(p1/p2…)按 openPlansOrdered 翻译成**稳定 plan id**。
+ * knowledge:了解清单的上下文(提示词里展示的 k1/k2… 顺序 + 名册角色名);不给=功能关闭,AI 输出的了解一律丢弃。
  */
-export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: string }[], lifeDetailsOrdered: { id: string }[] = []): StoredDelta {
+export function finalizeDelta(
+  delta: SummaryDelta,
+  openPlansOrdered: { id: string }[],
+  lifeDetailsOrdered: { id: string }[] = [],
+  knowledge?: { shown: { id: string }[]; npcNames: string[] },
+): StoredDelta {
   const out: StoredDelta = {};
   const time = optText(delta.time);
   const location = optText(delta.location);
   if (time) out.time = time;
   if (location) out.location = location;
-  // 权威定位路径:规范化后非空才固化(只有给了 location 才有意义,但不强制——手动场景可单独给)
-  const lp = cleanPath(delta.locationPath);
-  if (lp.length) out.locationPath = lp;
+  // 权威定位路径:随 location 一起显式给 [] 表示「无法对应已知节点」→ 清除旧锚点,而不是保留旧归属。
+  // 单独出现的 null/""/[] 不算清除:模型常把未用字段写成空值,锚点一丢,NPC 在场判定就退回模糊匹配。
+  if (delta.locationPath != null) {
+    const lp = cleanPath(delta.locationPath);
+    if (lp.length || (location && Array.isArray(delta.locationPath))) out.locationPath = lp;
+  }
   const sceneFocus = cleanSceneFocus(delta.sceneFocus);
   if (sceneFocus !== undefined) out.sceneFocus = sceneFocus;
   const protagonist = cleanProtagonistDelta(delta.protagonist);
@@ -1590,10 +1725,10 @@ export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: strin
   }
 
   if (isRecord(delta.scenes)) {
-    // 规范化路径;「desc 必填」:add/update 缺描述的条目丢弃(写不出描述=不值得记)。
+    // 规范化路径;add 可不带 desc(只建节点),update 须带 desc(空串=清除描述)。
     const scenes: NonNullable<StoredDelta['scenes']> = {};
-    const add = cleanSceneList(delta.scenes.add);
-    const update = cleanSceneList(delta.scenes.update);
+    const add = cleanSceneList(delta.scenes.add, 'add');
+    const update = cleanSceneList(delta.scenes.update, 'update');
     const reparent = cleanSceneReparentList(delta.scenes.reparent);
     if (add.length) scenes.add = add;
     if (update.length) scenes.update = update;
@@ -1638,6 +1773,25 @@ export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: strin
       }
       if (out.length) plans.resolve = out;
     }
+    if (arr(delta.plans.update).length) {
+      // 短序号 p1/p2… 按 openPlansOrdered 翻译成稳定 id;content/targetTime 至少给一个
+      const out: PlanUpdateItem[] = [];
+      for (const ref of arr(delta.plans.update)) {
+        if (!isRecord(ref)) continue;
+        const shortRef = namedText(ref, ['id', 'ref', 'planId']);
+        const n = parseShortRef(shortRef);
+        if (n === null) continue;
+        const target = openPlansOrdered[n - 1];
+        if (!target) continue;
+        const entry: PlanUpdateItem = { id: target.id };
+        const content = optText(ref.content);
+        if (content) entry.content = content;
+        if (ref.targetTime !== undefined) entry.targetTime = typeof ref.targetTime === 'string' ? ref.targetTime.trim() : '';
+        if (entry.content === undefined && entry.targetTime === undefined) continue;
+        out.push(entry);
+      }
+      if (out.length) plans.update = out;
+    }
     if (Object.keys(plans).length) out.plans = plans;
   }
 
@@ -1670,6 +1824,13 @@ export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: strin
     const remove = arr(delta.lifeDetails.remove).map(resolveDetailRef).filter((x): x is string => !!x);
     if (remove.length) lifeDetails.remove = remove;
     if (Object.keys(lifeDetails).length) out.lifeDetails = lifeDetails;
+  }
+
+  if (knowledge) {
+    // 本楼新登场的角色也算名册:初见当场得知的事要能记上
+    const names = [...knowledge.npcNames, ...(out.npcs?.add ?? []).map(n => n.name)];
+    const ops = finalizeKnowledge(delta.knowledge, knowledge.shown, names);
+    if (ops.length) out.knowledge = ops;
   }
 
   if (Array.isArray(delta.vars) && delta.vars.length) {
@@ -1803,9 +1964,14 @@ export function appendOpToLatestLeaf(op: StoredDelta): boolean {
     if (op.scenes.ops?.length) (ds.ops ??= []).push(...op.scenes.ops);
   }
   if (op.plans) {
-    if (op.plans.add?.length || op.plans.resolve?.length || op.plans.remove?.length || op.plans.reopen?.length) changed = true;
+    if (op.plans.add?.length || op.plans.resolve?.length || op.plans.remove?.length || op.plans.reopen?.length || op.plans.update?.length) changed = true;
     const dp = (d.plans ??= {});
     if (op.plans.add?.length) (dp.add ??= []).push(...op.plans.add);
+    for (const u of op.plans.update ?? []) {
+      // 同叶子内按 id 合并:先改内容再改期限时,后一次不能把前一次冲掉
+      const prev = dp.update?.find(x => x.id === u.id);
+      dp.update = [...(dp.update ?? []).filter(x => x.id !== u.id), { ...prev, ...u }];
+    }
     for (const r of op.plans.resolve ?? []) {
       const rid = resolveEntryId(r);
       dp.reopen = (dp.reopen ?? []).filter(x => x !== rid); // 互斥
@@ -1823,6 +1989,11 @@ export function appendOpToLatestLeaf(op: StoredDelta): boolean {
     ? deriveMemory(chat, index).lifeDetails
     : undefined;
   if (mergeLifeDetailsOp(d, op.lifeDetails, { leafId: leaf.id, existingDetails: existingLifeDetails })) changed = true;
+  if (op.knowledge?.length) {
+    // 有序日志直接追加:重放严格按先后施加,不需要跨桶抵消
+    (d.knowledge ??= []).push(...op.knowledge);
+    changed = true;
+  }
   if (op.varOps?.length) {
     // 追加本次命令到最新叶子(按顺序,后施加者覆盖前者)
     (d.varOps ??= []).push(...op.varOps);
@@ -1872,6 +2043,24 @@ export function removeLifeDetail(id: string): boolean {
   return appendOpToLatestLeaf({ lifeDetails: { remove: [id] } });
 }
 
+/** 手动给某角色添一条了解(老熟人的底子靠这里补;可写反向条目,如「不知道主角是王子」)。无有效叶子时返回 false。 */
+export function addKnowledge(subject: string, text: string): boolean {
+  const s = subject.trim();
+  const t = text.trim();
+  return s && t ? appendOpToLatestLeaf({ knowledge: [{ op: 'add', subject: s, text: t }] }) : false;
+}
+
+/** 手动改写一条了解(揭穿/纠正认知)。无有效叶子时返回 false。 */
+export function updateKnowledge(id: string, text: string): boolean {
+  const t = text.trim();
+  return t ? appendOpToLatestLeaf({ knowledge: [{ op: 'update', id, text: t }] }) : false;
+}
+
+/** 手动删除一条了解。无有效叶子时返回 false。 */
+export function removeKnowledge(id: string): boolean {
+  return appendOpToLatestLeaf({ knowledge: [{ op: 'remove', id }] });
+}
+
 /**
  * 手动编辑一个物品(派生数据,写回最新叶子的 delta)。
  *  - 改名:物品 id 按规范化名确定,改名等于换 id → 用 remove(旧名) + add(新名,带 qty/desc/位置) 表达。
@@ -1917,7 +2106,7 @@ export function editItem(
 
 /** 手动新增一个 NPC。无有效叶子返回 false。 */
 export function upsertNpc(
-  fields: {
+  fields: NpcAffinity & {
     name: string;
     gender?: string;
     age?: string;
@@ -1942,6 +2131,9 @@ export function upsertNpc(
         gender: fields.gender?.trim() || undefined,
         age: fields.age?.trim() || undefined,
         relation: fields.relation?.trim() || undefined,
+        affinityInner: cleanNpcAffinityLevel(fields.affinityInner),
+        affinityOuter: cleanNpcAffinityLevel(fields.affinityOuter),
+        affinityNote: fields.affinityNote?.trim(),
         ties: fields.ties?.trim() || undefined,
         title: fields.title?.trim() || undefined,
         desc: fields.desc?.trim() || undefined,
@@ -1965,7 +2157,7 @@ export function upsertNpc(
  */
 export function editNpc(
   oldName: string,
-  patch: {
+  patch: NpcAffinity & {
     name?: string;
     gender?: string;
     age?: string;
@@ -1982,30 +2174,44 @@ export function editNpc(
   },
 ): boolean {
   const newName = patch.name?.trim() || oldName;
-  const gender = patch.gender?.trim() || undefined;
-  const relation = patch.relation?.trim() || undefined;
-  const ties = patch.ties?.trim() || undefined;
-  const title = patch.title?.trim() || undefined;
-  const desc = patch.desc?.trim() || undefined;
-  const personality = patch.personality?.trim() || undefined;
+  // 档案层同样保留空字符串:用户删空=明确清除。旧逻辑洗成 undefined,删空保存后旧值原样留着
+  const gender = patch.gender?.trim();
+  const relation = patch.relation?.trim();
+  const ties = patch.ties?.trim();
+  const title = patch.title?.trim();
+  const desc = patch.desc?.trim();
+  const personality = patch.personality?.trim();
 
-  // 位置 / 即时层:patch 明确给了用 patch 的;否则从旧 NPC 继承(改名不丢所在地/随行/状态/重要性)
+  // 位置 / 即时层:patch 明确给了用 patch 的;否则从旧 NPC 继承(改名不丢所在地/随行/状态/重要性)。
+  // location 保留空字符串(用户清空输入=所在不明),不能像旧逻辑那样被洗成 undefined 而清不掉。
   const prev = memory.npcs.find(n => n.id === npcId(oldName));
   const follow = patch.follow !== undefined ? patch.follow : prev?.follow;
-  const location = patch.location !== undefined ? (patch.location.trim() || undefined) : prev?.location;
-  const outfit = patch.outfit !== undefined ? (patch.outfit.trim() || undefined) : prev?.outfit;
-  const condition = patch.condition !== undefined ? (patch.condition.trim() || undefined) : prev?.condition;
+  const location = patch.location !== undefined ? patch.location.trim() : (prev?.location ?? '');
+  // 即时层(outfit/condition)是覆盖型快照:空字符串=明确清空,与 AI 端的 patchText 语义一致。
+  // 旧逻辑把空串洗成 undefined,重放时 applyNpcState 只认 string,于是「清空状态/脱下着装」永远不生效。
+  const outfit = patch.outfit !== undefined ? patch.outfit.trim() : prev?.outfit;
+  const condition = patch.condition !== undefined ? patch.condition.trim() : prev?.condition;
   const important = patch.important !== undefined ? patch.important : prev?.important;
 
   // 年龄:值没变(或未提供)时必须连旧锚点一起带上,否则重放会把锚点错误刷新到本叶子时间(等于冻龄);
-  // 用户真改了年龄才留空 ageTime,让重放盖上当前故事时间作新锚点。
-  const age = patch.age !== undefined ? (patch.age.trim() || undefined) : prev?.age;
+  // 用户真改了年龄才留空 ageTime,让重放盖上当前故事时间作新锚点。删空保留空串,applyAge 连锚点一起清。
+  const age = patch.age !== undefined ? patch.age.trim() : prev?.age;
   const ageTime = age && age === prev?.age ? prev?.ageTime : undefined;
 
-  const fields = { gender, age, ageTime, relation, ties, title, desc, personality, outfit, condition, important, follow, location };
+  // 改名也保留两侧和说明;未传不动,显式 null/空串可恢复未知/清空说明。
+  const affinity: NpcAffinity = {};
+  if (prev && norm(newName) !== norm(oldName)) applyNpcAffinity(affinity, prev);
+  applyNpcAffinity(affinity, patch);
+  const fields = { gender, age, ageTime, relation, ties, title, desc, personality, outfit, condition, important, follow, location, ...affinity };
   if (norm(newName) !== norm(oldName)) {
     return appendOpToLatestLeaf({
       npcs: { remove: [oldName], add: [{ name: newName, ...fields }] },
+      // 改名同步归属,不改正文或稳定 id;删除角色本身则保留其历史生活档案。
+      lifeDetails: { update: memory.lifeDetails
+        .filter(d => lifeDetailSubject(d) !== 'user' && norm(lifeDetailSubject(d)) === norm(oldName))
+        .map(d => ({ id: d.id, subject: newName })) },
+      // 了解清单同理:按名字挂在角色身上,改名不跟过去就成了孤儿
+      knowledge: knowledgeOf(memory.knowledge, oldName).map(k => ({ op: 'update' as const, id: k.id, subject: newName })),
     });
   }
   return appendOpToLatestLeaf({ npcs: { update: [{ name: newName, ...fields }] } });
@@ -2046,11 +2252,11 @@ export function upsertScene(path: string[], desc?: string): boolean {
   return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'add', path: clean, desc: desc?.trim() || undefined }] } });
 }
 
-/** 手动更新一个地点的描述(覆盖)。 */
+/** 手动更新一个地点的描述(覆盖;空串=清除描述,节点保留)。 */
 export function editSceneDesc(path: string[], desc: string): boolean {
   const clean = normScenePath(path);
   if (!clean.length) return false;
-  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'update', path: clean, desc: desc.trim() || undefined }] } });
+  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'update', path: clean, desc: desc.trim() }] } });
 }
 
 /**
@@ -2073,7 +2279,8 @@ export function renameScene(oldPath: string[], newName: string, desc?: string): 
 /**
  * 手动重设父级 / 改名 / 插层(连子树平移),用一条 reparent 表达。
  *  - newPath:目标完整路径(末段可与原名不同 = 顺带改名;前缀即新上级,空前缀=顶级)。
- *  - descs:newPath 上各级的描述(键=该级地名),用于补建父级 + 更新被移动节点自身的描述。
+ *  - descs:newPath 上各级的描述(键=该级地名),用于补建父级 + 更新被移动节点自身的描述;
+ *    被移动节点给空串 = 清除其原描述。
  * 复用与 AI 同一套 reparent 重放逻辑。
  */
 export function reparentScene(nodePath: string[], newPath: string[], descs?: Record<string, string>): boolean {
@@ -2081,7 +2288,13 @@ export function reparentScene(nodePath: string[], newPath: string[], descs?: Rec
   const to = normScenePath(newPath);
   if (!node.length || !to.length) return false;
   if (sceneId(to) === sceneId(node)) return false; // 路径没变
-  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'reparent', node, newPath: to, descs }] } });
+  const ops: SceneOp[] = [{ op: 'reparent', node, newPath: to, descs }];
+  // reparent 只认非空描述;清除就在同一批里紧跟一条 update,一次写完,不会树移了描述却没清成
+  const own = descs?.[to[to.length - 1]];
+  if (own !== undefined && !own.trim() && memory.scenes.find(s => s.id === sceneId(node))?.desc) {
+    ops.push({ op: 'update', path: to, desc: '' });
+  }
+  return appendOpToLatestLeaf({ scenes: { ops } });
 }
 
 /** 手动删除一个地点(连带其后代)。 */
@@ -2219,6 +2432,12 @@ export function editPlan(
 
   chat[index].extra = { ...(chat[index].extra ?? {}), bbs_leaf: leaf };
   recomputeDerived();
+  // 后续楼层 AI 的 plans.update 重放时会盖掉原地修改;真被盖掉了才在最新叶子追加一条 update 兜住
+  const cur = memory.plans.find(p => p.id === planIdStr);
+  const update: PlanUpdateItem = { id: planIdStr };
+  if (cur && add.content && cur.content !== add.content) update.content = add.content;
+  if (cur && patch.targetTime !== undefined && (cur.targetTime ?? '') !== (add.targetTime ?? '')) update.targetTime = add.targetTime ?? '';
+  if ((update.content !== undefined || update.targetTime !== undefined) && appendOpToLatestLeaf({ plans: { update: [update] } })) return true;
   scheduleLeafFlush();
   return true;
 }

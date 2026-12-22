@@ -87,6 +87,25 @@ def test_provider_secret_is_masked_and_switchable(tmp_path: Path) -> None:
         assert sum(item["is_active"] for item in providers) == 1
 
 
+def test_provider_timeouts_are_independent_and_bounded(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        original = client.get("/api/providers").json()[0]
+        assert original["timeout_seconds"] == 300
+        provider = client.post(
+            "/api/providers", json={"name": "备用接口", "timeout_seconds": 5}
+        ).json()
+        assert provider["timeout_seconds"] == 5
+        url = f"/api/providers/{provider['id']}"
+        assert client.put(url, json={"timeout_seconds": 600}).json()["timeout_seconds"] == 600
+        for invalid in (4, 601, 5.5):
+            assert client.put(url, json={"timeout_seconds": invalid}).status_code == 422
+        assert client.post(f"{url}/export").json()["timeout_seconds"] == 600
+
+    with make_client(tmp_path) as client:
+        providers = client.get("/api/providers").json()
+        assert [item["timeout_seconds"] for item in providers] == [300, 600]
+
+
 def test_provider_supports_all_native_api_protocols(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         for kind in ("openai_compatible", "anthropic", "google_gemini"):
@@ -230,10 +249,11 @@ def test_existing_provider_table_gets_source_columns(tmp_path: Path) -> None:
         provider = client.get("/api/providers").json()[0]
         assert provider["chat_completion_source"] == "custom"
         assert provider["prompt_post_processing"] == ""
+        assert provider["timeout_seconds"] == 300
 
     with sqlite3.connect(database_path) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(providers)")}
-    assert {"chat_completion_source", "prompt_post_processing", "priority"} <= columns
+    assert {"chat_completion_source", "prompt_post_processing", "priority", "timeout_seconds"} <= columns
     with sqlite3.connect(database_path) as connection:
         priority = connection.execute("SELECT priority FROM providers").fetchone()[0]
     assert priority == 1

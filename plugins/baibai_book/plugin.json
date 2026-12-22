@@ -1,7 +1,7 @@
 {
   "id": "baibai_book",
   "name": "柏宝书",
-  "version": "1.2.7",
+  "version": "1.3.7-1",
   "description": "支持自动摘要、分层整理与记忆召回的角色记忆插件。原项目：https://github.com/baibai-git/ST-BaiBai-Book",
   "entrypoint": "plugin.py",
   "admin_ui": "ui/index.html",

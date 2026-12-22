@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { apiSettings } from '@/api/settings';
 import Icon from '@/components/Icon.vue';
+import BbsSelect from '@/components/BbsSelect.vue';
+import { fmtLifeDetail, lifeDetailSubject } from '@/memory/lifeDetails';
+import { NPC_AFFINITY_FIELDS, affinityLevelFromInput, fmtNpcAffinity } from '@/memory/npcRelations';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import SummaryOnlyNotice from '@/components/SummaryOnlyNotice.vue';
-import { classifyNpcPresence, editNpc, removeNpc, setNpcFollow, setNpcImportant, setProtagonist, upsertNpc, addLifeDetail, removeLifeDetail, updateLifeDetail } from '@/memory/apply';
+import { classifyNpcPresence, editNpc, removeNpc, setNpcFollow, setNpcImportant, setProtagonist, upsertNpc, addLifeDetail, removeLifeDetail, updateLifeDetail, addKnowledge, removeKnowledge, updateKnowledge } from '@/memory/apply';
+import { knowledgeOf, sameKnowledge } from '@/memory/knowledge';
 import { derivedMeta, memory } from '@/memory/store';
 import { ageDisplay } from '@/memory/timeRel';
-import type { MemLifeDetail, MemNpc } from '@/memory/types';
+import type { MemKnowledge, MemLifeDetail, MemNpc } from '@/memory/types';
 import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
 import { computed, nextTick, ref } from 'vue';
@@ -128,12 +132,18 @@ function removeDetail(d: MemLifeDetail) {
 }
 
 /* 生活细节 添加/编辑弹窗 */
-const detailEditing = ref<{ id: string | null; text: string; topics: string; anchors: string; until: string } | null>(null);
+const detailEditing = ref<{ id: string | null; subject: string; text: string; topics: string; anchors: string; until: string } | null>(null);
+const detailSubjectOptions = computed(() => [
+  { value: 'user', label: `主角 · ${protagonistName.value}` },
+  // 保留已删除/改名角色的历史归属选项,打开编辑不能悄悄改成 user。
+  ...[...new Set([...memory.npcs.map(n => n.name), ...memory.lifeDetails.map(lifeDetailSubject)])]
+    .filter(name => name !== 'user').map(name => ({ value: name, label: name })),
+]);
 function openDetailComposer() {
-  detailEditing.value = { id: null, text: '', topics: '', anchors: '', until: '' };
+  detailEditing.value = { id: null, subject: 'user', text: '', topics: '', anchors: '', until: '' };
 }
 function openDetailEdit(d: MemLifeDetail) {
-  detailEditing.value = { id: d.id, text: d.text, topics: d.topics.join('/'), anchors: d.anchors.join('/'), until: d.until ?? '' };
+  detailEditing.value = { id: d.id, subject: lifeDetailSubject(d), text: d.text, topics: d.topics.join('/'), anchors: d.anchors.join('/'), until: d.until ?? '' };
 }
 function cancelDetailEdit() {
   detailEditing.value = null;
@@ -145,8 +155,8 @@ function saveDetailEdit() {
   const anchors = e.anchors.split(/[\/、,，]/).map(s => s.trim()).filter(Boolean).slice(0, 5);
   const until = e.until.trim();
   const ok = e.id
-    ? updateLifeDetail(e.id, { text: e.text.trim(), topics, anchors, until })
-    : addLifeDetail({ text: e.text.trim(), topics, anchors, until: until || undefined });
+    ? updateLifeDetail(e.id, { subject: e.subject, text: e.text.trim(), topics, anchors, until })
+    : addLifeDetail({ subject: e.subject, text: e.text.trim(), topics, anchors, until: until || undefined });
   if (ok) detailEditing.value = null;
 }
 
@@ -207,6 +217,9 @@ interface NpcDraft {
   gender: string;
   age: string;
   relation: string;
+  affinityInner: string;
+  affinityOuter: string;
+  affinityNote: string;
   ties: string;
   title: string;
   personality: string;
@@ -218,7 +231,7 @@ interface NpcDraft {
   location: string;
 }
 function emptyDraft(): NpcDraft {
-  return { name: '', gender: '', age: '', relation: '', ties: '', title: '', personality: '', desc: '', outfit: '', condition: '', important: false, follow: false, location: memory.state.location || '' };
+  return { name: '', gender: '', age: '', relation: '', affinityInner: '', affinityOuter: '', affinityNote: '', ties: '', title: '', personality: '', desc: '', outfit: '', condition: '', important: false, follow: false, location: memory.state.location || '' };
 }
 const draft = ref<NpcDraft>(emptyDraft());
 
@@ -239,6 +252,9 @@ function addNpc() {
     gender: d.gender,
     age: d.age,
     relation: d.relation,
+    affinityInner: affinityLevelFromInput(d.affinityInner),
+    affinityOuter: affinityLevelFromInput(d.affinityOuter),
+    affinityNote: d.affinityNote,
     ties: d.ties,
     title: d.title,
     personality: d.personality,
@@ -266,6 +282,9 @@ function openEdit(npc: MemNpc) {
     gender: npc.gender ?? '',
     age: npc.age ?? '',
     relation: npc.relation ?? '',
+    affinityInner: npc.affinityInner == null ? '' : String(npc.affinityInner),
+    affinityOuter: npc.affinityOuter == null ? '' : String(npc.affinityOuter),
+    affinityNote: npc.affinityNote ?? '',
     ties: npc.ties ?? '',
     title: npc.title ?? '',
     personality: npc.personality ?? '',
@@ -288,6 +307,9 @@ function saveEdit() {
     gender: e.gender,
     age: e.age,
     relation: e.relation,
+    affinityInner: affinityLevelFromInput(e.affinityInner),
+    affinityOuter: affinityLevelFromInput(e.affinityOuter),
+    affinityNote: e.affinityNote,
     ties: e.ties,
     title: e.title,
     personality: e.personality,
@@ -306,6 +328,67 @@ const removing = ref<MemNpc | null>(null);
 function confirmRemove() {
   if (removing.value) removeNpc(removing.value.name);
   removing.value = null;
+}
+
+/* —— 了解清单:角色知道/以为的主角的事(没记的私事 = 该角色不知道) —— */
+function knowCount(n: MemNpc): number {
+  return knowledgeOf(memory.knowledge, n.name).length;
+}
+function knowTitle(n: MemNpc): string {
+  const c = knowCount(n);
+  return `${n.name} 对主角的了解 · ${c ? `${c} 条` : '暂无记录'}`;
+}
+/** 卡片预览:最近两条、新的在前——行宽不够要截断时,先保住最新的认知 */
+function knowPreview(n: MemNpc): string {
+  return knowledgeOf(memory.knowledge, n.name).slice(-2).reverse().map(k => k.text).join(' / ');
+}
+const knowFor = ref<string | null>(null);
+const knowList = computed(() => (knowFor.value ? knowledgeOf(memory.knowledge, knowFor.value) : []));
+const knowDraft = ref('');
+const knowEditing = ref<{ id: string; text: string } | null>(null);
+function openKnow(n: MemNpc) {
+  knowFor.value = n.name;
+  knowDraft.value = '';
+  knowEditing.value = null;
+}
+function closeKnow() {
+  knowFor.value = null;
+  knowEditing.value = null;
+}
+// 同义条目重放时会被去重:先挡下,免得「点了保存却没变化/条目消失」
+function knowDuplicated(text: string, exceptId?: string): boolean {
+  const who = knowFor.value ?? '';
+  return knowList.value.some(k => k.id !== exceptId && sameKnowledge(k, { subject: who, text }));
+}
+function addKnow() {
+  const text = knowDraft.value.trim();
+  if (!knowFor.value || !text) return;
+  if (knowDuplicated(text)) {
+    toast('已有同样的条目', 'warning');
+    return;
+  }
+  if (addKnowledge(knowFor.value, text)) knowDraft.value = '';
+}
+function startKnowEdit(k: MemKnowledge) {
+  knowEditing.value = { id: k.id, text: k.text };
+}
+function saveKnowEdit() {
+  const e = knowEditing.value;
+  if (!e) return;
+  const text = e.text.trim();
+  if (text === knowList.value.find(k => k.id === e.id)?.text) {
+    knowEditing.value = null;
+    return;
+  }
+  if (knowDuplicated(text, e.id)) {
+    toast('已有同样的条目', 'warning');
+    return;
+  }
+  if (updateKnowledge(e.id, text)) knowEditing.value = null;
+}
+function deleteKnow(k: MemKnowledge) {
+  if (knowEditing.value?.id === k.id) knowEditing.value = null;
+  removeKnowledge(k.id);
 }
 </script>
 
@@ -327,7 +410,7 @@ function confirmRemove() {
 
     <hr class="bbs-rule" />
 
-    <!-- ===== 生活小档案:主角的偏好/习惯/近期状态(三投放层)。置于主角卡之上且可折叠,不打断下方角色卡流 ===== -->
+    <!-- ===== 生活小档案:主角与主要角色的偏好/习惯/近期状态(三投放层)。置于主角卡之上且可折叠,不打断下方角色卡流 ===== -->
     <div class="bbs-protagonist-section">
       <div class="bbs-npc-grouphead">
         <button
@@ -360,7 +443,7 @@ function confirmRemove() {
           <div v-if="lifeList.length" class="bbs-life-group">
             <article v-for="d in lifeList" :key="d.id" class="bbs-life" :class="`is-${d.tier}`">
               <div class="bbs-life-main">
-                <p class="bbs-life-text">{{ d.text }}</p>
+                <p class="bbs-life-text">{{ fmtLifeDetail(d, protagonistName) }}</p>
                 <div v-if="d.topics.length || d.until" class="bbs-life-meta">
                   <span v-if="d.topics.length" class="bbs-life-tag">{{ d.topics.join(' / ') }}</span>
                   <span v-if="d.until" class="bbs-life-until">至 {{ d.until }}</span>
@@ -389,7 +472,7 @@ function confirmRemove() {
               </span>
             </article>
           </div>
-          <p v-if="!memory.lifeDetails.length" class="bbs-npc-mainhint">尚无生活细节。摘要会在主角明说偏好/习惯/近况时记下(只记明说过的),也可手动添加。</p>
+          <p v-if="!memory.lifeDetails.length" class="bbs-npc-mainhint">尚无生活细节。摘要会记录主角及主要角色明确说过/正文揭示的偏好、习惯和近况,每条标明所属人物;也可手动添加或纠正归属。</p>
         </div>
       </div>
     </div>
@@ -448,19 +531,22 @@ function confirmRemove() {
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
                 <span class="bbs-npc-acts">
                   <button class="bbs-item-act bbs-npc-star active" type="button" title="主要角色 · 点击取消" @click="toggleImportant(n)"><Icon name="star" /></button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="编辑" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="删除" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
-              <dl v-if="n.title || n.relation || n.outfit || n.condition || n.follow || n.location" class="bbs-npc-fields">
+              <dl v-if="n.title || n.relation || fmtNpcAffinity(n) || n.outfit || n.condition || n.follow || n.location || knowCount(n)" class="bbs-npc-fields">
                 <div v-if="n.title" class="bbs-npc-field f-title"><dt>身份</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>关系</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="对主角的内心好感与外在态度估计">好感</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
                 <div v-if="n.follow || n.location" class="bbs-npc-field f-loc">
                   <dt>所在</dt>
                   <dd :class="{ 'is-follow': n.follow }">{{ n.follow ? '随主角同行' : n.location }}</dd>
                 </div>
                 <div v-if="n.outfit" class="bbs-npc-field f-outfit"><dt>着装</dt><dd>{{ n.outfit }}</dd></div>
                 <div v-if="n.condition" class="bbs-npc-field f-cond"><dt>状态</dt><dd>{{ n.condition }}</dd></div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>了解</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} 条</span></dd></div>
               </dl>
               <p v-else class="bbs-npc-mainhint">尚无状态记录 —— 编辑可补充当前着装 / 状态 / 所在。</p>
             </div>
@@ -501,13 +587,15 @@ function confirmRemove() {
                   >
                     <Icon name="pin" />
                   </button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="编辑" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="删除" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
-              <dl v-if="n.title || n.relation || n.ties || n.personality || n.desc || n.outfit || n.condition || n.follow || n.location" class="bbs-npc-fields">
+              <dl v-if="n.title || n.relation || fmtNpcAffinity(n) || n.ties || n.personality || n.desc || n.outfit || n.condition || n.follow || n.location || knowCount(n)" class="bbs-npc-fields">
                 <div v-if="n.title" class="bbs-npc-field f-title"><dt>身份</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>关系</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="对主角的内心好感与外在态度估计">好感</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
                 <div v-if="n.follow || n.location" class="bbs-npc-field f-loc">
                   <dt>所在</dt>
                   <dd :class="{ 'is-follow': n.follow }">{{ n.follow ? '随主角同行' : n.location }}</dd>
@@ -517,6 +605,7 @@ function confirmRemove() {
                 <div v-if="n.personality" class="bbs-npc-field f-trait"><dt>性格</dt><dd>{{ n.personality }}</dd></div>
                 <div v-if="n.desc" class="bbs-npc-field f-desc"><dt>外貌</dt><dd>{{ n.desc }}</dd></div>
                 <div v-if="n.ties" class="bbs-npc-field f-ties"><dt>人际</dt><dd>{{ n.ties }}</dd></div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>了解</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} 条</span></dd></div>
               </dl>
             </div>
           </article>
@@ -555,15 +644,18 @@ function confirmRemove() {
                   >
                     <Icon name="pin" />
                   </button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="编辑" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="删除" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
-              <dl v-if="n.title || n.relation || n.personality || n.location" class="bbs-npc-fields">
+              <dl v-if="n.title || n.relation || fmtNpcAffinity(n) || n.personality || n.location || knowCount(n)" class="bbs-npc-fields">
                 <div v-if="n.title" class="bbs-npc-field f-title"><dt>身份</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>关系</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="对主角的内心好感与外在态度估计">好感</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
                 <div v-if="n.location" class="bbs-npc-field f-loc"><dt>所在</dt><dd>{{ n.location }}</dd></div>
                 <div v-if="n.personality" class="bbs-npc-field f-trait"><dt>性格</dt><dd>{{ n.personality }}</dd></div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>了解</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} 条</span></dd></div>
               </dl>
             </div>
           </article>
@@ -575,7 +667,7 @@ function confirmRemove() {
         <div class="bbs-npc-grouphead">
           <span class="bbs-npc-grouptag">不在场</span>
           <span class="bbs-npc-grouphint" :class="{ 'is-local-only': apiSettings.summaryOnlyMode }">
-            {{ apiSettings.summaryOnlyMode ? '仍保留名册分档，但不发送给主对话 AI' : '仅发送名字与身份,省 token' }}
+            {{ apiSettings.summaryOnlyMode ? '仍保留名册分档，但不发送给主对话 AI' : '仅发送简要名册与已有好感档位,省 token' }}
           </span>
         </div>
         <div class="bbs-npc-list">
@@ -602,6 +694,7 @@ function confirmRemove() {
                   >
                     <Icon name="pin" />
                   </button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="编辑" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="删除" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
@@ -609,11 +702,13 @@ function confirmRemove() {
               <dl class="bbs-npc-fields">
                 <div v-if="n.title" class="bbs-npc-field f-title"><dt>身份</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>关系</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="对主角的内心好感与外在态度估计">好感</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
                 <div class="bbs-npc-field f-loc">
                   <dt>所在</dt>
                   <dd v-if="n.location">{{ n.location }}</dd>
                   <dd v-else class="is-nowhere">所在不明</dd>
                 </div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>了解</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} 条</span></dd></div>
               </dl>
             </div>
           </article>
@@ -671,8 +766,12 @@ function confirmRemove() {
           <button class="bbs-item-act" type="button" title="关闭" @click="cancelDetailEdit"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">细节内容(主角明说过的偏好/习惯/近期状态)</span>
-          <textarea v-model="detailEditing.text" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:不吃香菜 / 最近在赶项目死线"></textarea>
+          <span class="bbs-modal-label">所属人物</span>
+          <BbsSelect v-model="detailEditing.subject" :options="detailSubjectOptions" aria-label="生活细节所属人物" />
+        </label>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">细节内容(此人明说过/正文揭示的偏好、习惯或近期状态)</span>
+          <textarea v-model="detailEditing.text" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:认为煎饼果子不加脆饼就没有灵魂(姓名由所属人物自动显示)"></textarea>
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">主题标签(可选,1-3 个,斜杠分隔)</span>
@@ -720,6 +819,14 @@ function confirmRemove() {
           <span class="bbs-modal-label">与主角的关系(称谓在前 + 一句态度)</span>
           <textarea v-model="draft.relation" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:主角的师姐,明面冷淡暗中维护"></textarea>
         </label>
+        <div v-for="f in NPC_AFFINITY_FIELDS" :key="f.key" class="bbs-modal-field">
+          <span class="bbs-modal-label">{{ f.label }}(对 {{ protagonistName }})</span>
+          <BbsSelect v-model="draft[f.key]" :options="f.options" :aria-label="f.label" />
+        </div>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">好感说明(定性估计,不是本轮心情;未知不等于中性)</span>
+          <textarea v-model="draft.affinityNote" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:内心在意,但习惯以冷淡掩饰;没有新依据时保持不变"></textarea>
+        </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">与其他角色的关系(仅血缘 / 婚姻 / 宿敌等长期关系)</span>
           <textarea v-model="draft.ties" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:阿黛尔之父;与镇长有旧怨"></textarea>
@@ -751,8 +858,8 @@ function confirmRemove() {
           <span class="bbs-modal-label">随行同伴(跟随主角移动,永远在场)</span>
         </label>
         <label v-if="!draft.follow" class="bbs-modal-field">
-          <span class="bbs-modal-label">所在地点</span>
-          <textarea v-model="draft.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:归雁客栈、王宫"></textarea>
+          <span class="bbs-modal-label">所在地点(留空=所在不明,不再视为在场)</span>
+          <textarea v-model="draft.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:归雁客栈、王宫;留空=所在不明"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="closeComposer">取消</button>
@@ -788,6 +895,14 @@ function confirmRemove() {
           <span class="bbs-modal-label">与主角的关系(称谓在前 + 一句态度)</span>
           <textarea v-model="editing.relation" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:主角的师姐,明面冷淡暗中维护"></textarea>
         </label>
+        <div v-for="f in NPC_AFFINITY_FIELDS" :key="f.key" class="bbs-modal-field">
+          <span class="bbs-modal-label">{{ f.label }}(对 {{ protagonistName }})</span>
+          <BbsSelect v-model="editing[f.key]" :options="f.options" :aria-label="f.label" />
+        </div>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">好感说明(定性估计,不是本轮心情;未知不等于中性)</span>
+          <textarea v-model="editing.affinityNote" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:内心在意,但习惯以冷淡掩饰;没有新依据时保持不变"></textarea>
+        </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">与其他角色的关系(仅血缘 / 婚姻 / 宿敌等长期关系)</span>
           <textarea v-model="editing.ties" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:阿黛尔之父;与镇长有旧怨"></textarea>
@@ -819,12 +934,57 @@ function confirmRemove() {
           <span class="bbs-modal-label">随行同伴(跟随主角移动,永远在场)</span>
         </label>
         <label v-if="!editing.follow" class="bbs-modal-field">
-          <span class="bbs-modal-label">所在地点</span>
-          <textarea v-model="editing.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:归雁客栈、王宫"></textarea>
+          <span class="bbs-modal-label">所在地点(留空=所在不明,不再视为在场)</span>
+          <textarea v-model="editing.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="如:归雁客栈、王宫;留空=所在不明"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="cancelEdit">取消</button>
           <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!editing.name.trim()" @click="saveEdit">保存</button>
+        </footer>
+      </div>
+    </ModalMask>
+
+    <!-- 了解清单弹窗:看/改某角色知道或以为的主角的事 -->
+    <ModalMask :open="!!knowFor" @close="closeKnow">
+      <div v-if="knowFor" class="bbs-modal" role="dialog" aria-modal="true" aria-label="角色对主角的了解">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">{{ knowFor }} 对{{ protagonistName }}的了解</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="closeKnow"><Icon name="close" /></button>
+        </header>
+        <p class="bbs-know-hint">只记该角色亲耳听到、亲眼看到或听人说起的事。没记的私事(身世、经历、秘密、喜好、名字)默认该角色不知道;条目是角色自己以为的,被骗了就照记被骗后的认知。</p>
+        <ul v-if="knowList.length" class="bbs-know-list">
+          <li v-for="k in knowList" :key="k.id" class="bbs-know-row">
+            <template v-if="knowEditing?.id === k.id">
+              <textarea v-model="knowEditing.text" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" aria-label="编辑了解条目"></textarea>
+              <span class="bbs-know-acts">
+                <button class="bbs-btn" type="button" @click="knowEditing = null">取消</button>
+                <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!knowEditing.text.trim()" @click="saveKnowEdit">保存</button>
+              </span>
+            </template>
+            <template v-else>
+              <span class="bbs-know-text">{{ k.text }}</span>
+              <span class="bbs-know-acts">
+                <button class="bbs-item-act" type="button" title="编辑" @click="startKnowEdit(k)"><Icon name="edit" /></button>
+                <button class="bbs-item-act bbs-item-del" type="button" title="删除" @click="deleteKnow(k)"><Icon name="trash" /></button>
+              </span>
+            </template>
+          </li>
+        </ul>
+        <p v-else class="bbs-know-hint">暂无记录:剧情里没交代过的主角私事,该角色默认不知道。老相识早就知道的事,可以在下面手动补上。</p>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">添加一条</span>
+          <textarea
+            v-model="knowDraft"
+            v-autosize
+            class="bbs-input bbs-modal-textarea bbs-modal-autogrow"
+            rows="1"
+            :disabled="!hasLeaf"
+            :placeholder="hasLeaf ? '如:认定主角是行商 / 怀疑主角在隐瞒身世 / 不知道主角是王子' : '需先有摘要才能手动添加'"
+          ></textarea>
+        </label>
+        <footer class="bbs-modal-foot">
+          <button class="bbs-btn" type="button" @click="closeKnow">关闭</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!hasLeaf || !knowDraft.trim()" @click="addKnow">添加</button>
         </footer>
       </div>
     </ModalMask>
@@ -1118,6 +1278,30 @@ function confirmRemove() {
   font-style: italic;
   opacity: 0.7;
 }
+/* 了解:只预览最近两条、单行截断,条数钉在行尾不被截掉;整行点开看全部——让人知道记了什么,又不把卡片撑高 */
+.bbs-npc-field.f-know {
+  cursor: pointer;
+}
+.bbs-npc-field.f-know dd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.bbs-npc-know-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bbs-npc-know-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--bbs-ink-muted);
+}
+.bbs-npc-field.f-know:hover .bbs-npc-know-text {
+  color: var(--bbs-accent);
+}
 
 /* 主要角色无状态时的占位提示:引导补录当前状态,避免空卡 */
 .bbs-npc-mainhint {
@@ -1175,6 +1359,49 @@ function confirmRemove() {
 .bbs-npc-star.active:hover {
   color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
+}
+/* 了解清单弹窗:条目行 = 正文 + 行尾操作;条目多时列表内滚动,添加框始终可见 */
+.bbs-know-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--bbs-ink-muted);
+}
+.bbs-know-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.bbs-know-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 4px 4px 10px;
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+}
+.bbs-know-row textarea {
+  flex: 1;
+  min-width: 0;
+}
+.bbs-know-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.bbs-know-acts {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 /* 主要角色卡的操作区常驻(置顶组无需 hover 才显,星标本身就是状态指示) */
 .bbs-npc.is-main .bbs-npc-acts {

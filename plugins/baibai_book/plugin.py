@@ -301,6 +301,10 @@ def _ensure_character_memory(
             )
             if metadata.get("automatic_name"):
                 store.rename(memory_id, _next_memory_name(store, character_name))
+        elif initial_state is None:
+            memory_id, _document = store.ensure_bound(
+                owner_id, name=_next_memory_name(store, character_name)
+            )
         else:
             memory_id, _document = store.create_and_bind(
                 owner_id,
@@ -1189,7 +1193,11 @@ class BaiBaiBookBridgePlugin:
                     actions=[
                         PluginAction(
                             kind="send_text",
-                            payload={"conversation_id": event.conversation_id, "text": message},
+                            payload={
+                                "conversation_id": event.conversation_id,
+                                "text": message,
+                                "backlog_notice": not gate_result.get("message"),
+                            },
                         )
                     ],
                     metadata={"baibai_generation_aborted": True},
@@ -1453,6 +1461,14 @@ class BaiBaiBookBridgePlugin:
                 _archive_startup_import(context, path)
             return {**_public_import_status(None, character=character), "removed": removed}
 
+        if action in {"save-chat", "save-metadata", "set-prompt"}:
+            owner_id, _, _ = _character_identity(context)
+            bound_id = _memory_store(context).bound_memory_id(owner_id)
+            if payload.get("memory_id", bound_id) != bound_id:
+                raise ValueError("记忆绑定已变更，已停止写入旧页面的内容")
+            if not bound_id and (action != "set-prompt" or payload.get("key") == "baibai_book_time_tag"):
+                return {"saved": False, "changed": False}
+
         if action == "save-metadata":
             conversation_id = _conversation_id(context, payload)
             metadata = payload.get("chat_metadata")
@@ -1609,6 +1625,7 @@ class BaiBaiBookBridgePlugin:
         state = _touch(_conversation_state(context.get_conversation_state(conversation_id)))
         memory_document, state = _migrate_legacy_memory_state(context, conversation_id, state)
         message_state = state["message_state"]
+        previous_leaves = memory_document["leaves"].copy()
         output_ids: list[str] = []
         with _database(context).session_factory() as session:
             conversation = session.get(Conversation, conversation_id)
@@ -1658,7 +1675,8 @@ class BaiBaiBookBridgePlugin:
                 output_ids.append(message_id)
             conversation.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
             session.commit()
-        _save_memory_document(context, conversation_id, memory_document)
+        if memory_document["leaves"] != previous_leaves:
+            _save_memory_document(context, conversation_id, memory_document)
         context.replace_conversation_state(conversation_id, state)
         return {"saved": True, "message_ids": output_ids, "revision": state[EVENT_REVISION_KEY]}
 
@@ -1750,6 +1768,8 @@ class BaiBaiBookBridgePlugin:
         if command.lower().startswith("/sendas"):
             text = re.sub(r'^/sendas(?:\s+name="[^"]*")?\s*', "", command, flags=re.I)
             text = text.replace("{{newline}}", "\n")
+            if text.split("\n", 1)[0].strip() == "【柏宝书】本次生成已拦截":
+                return {"ok": True}
             with _database(context).session_factory() as session:
                 position = session.scalar(
                     select(func.max(ChatMessage.position)).where(

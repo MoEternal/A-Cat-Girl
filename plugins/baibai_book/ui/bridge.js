@@ -6,6 +6,8 @@ let snapshot = null
 let signature = ''
 let memoryRevision = ''
 let polling = false
+let writeRevision = 0
+let pendingWrites = 0
 let saveSettingsTimer = 0
 let saveMetadataTimer = 0
 let busyUntil = 0
@@ -13,10 +15,20 @@ const handledGates = new Set()
 const pendingPromptWrites = new Set()
 
 async function action(name, payload = {}) {
+  const saving = ['save-chat', 'save-metadata', 'set-prompt'].includes(name)
+  if (saving) {
+    const memoryId = snapshot?.memory_binding?.selected_memory_id
+    if (!memoryId) return { saved: false, changed: false }
+    payload.memory_id = memoryId
+    writeRevision++
+    pendingWrites++
+  }
   const response = await nativeFetch(`${ACTION_ROOT}/${encodeURIComponent(name)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ payload }),
+  }).finally(() => {
+    if (saving) pendingWrites--
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.detail || `柏宝书桥接请求失败 (${response.status})`)
@@ -408,11 +420,14 @@ async function handleGenerationGate(gate) {
 }
 
 async function poll() {
-  if (polling || Date.now() < busyUntil) return
+  if (polling || pendingWrites || Date.now() < busyUntil) return
+  const revision = writeRevision
+  const previous = snapshot
   polling = true
   try {
     // 不锁死在旧记录：QQ 的其它会话有新消息时，跟随最近更新的当前记录切换。
     const data = await action('sync')
+    if (previous !== snapshot || revision !== writeRevision || Date.now() < busyUntil) return
     if (data?.signature !== signature) await applySnapshot(data, true)
     else await handleGenerationGate(data?.generation_gate)
   } catch (error) {

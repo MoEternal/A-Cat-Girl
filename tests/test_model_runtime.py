@@ -52,6 +52,7 @@ def test_openai_compatible_non_stream_request_and_secret_redaction() -> None:
     captured: dict = {}
 
     async def success_handler(request: httpx.Request) -> httpx.Response:
+        captured["timeout"] = request.extensions["timeout"]
         captured["authorization"] = request.headers.get("authorization")
         captured["payload"] = json.loads(request.content)
         return httpx.Response(
@@ -80,6 +81,8 @@ def test_openai_compatible_non_stream_request_and_secret_redaction() -> None:
     )
 
     assert captured["authorization"] == "Bearer sk-secret"
+    assert captured["timeout"]["read"] == 300
+    assert captured["timeout"]["connect"] == 15
     assert captured["payload"]["model"] == "model-a"
     assert captured["payload"]["max_tokens"] == 123
     assert captured["payload"]["reasoning_effort"] == "high"
@@ -197,8 +200,11 @@ def test_runtime_api_logs_native_model_error_body(tmp_path: Path) -> None:
 
 def test_runtime_silently_falls_back_in_priority_order(tmp_path: Path) -> None:
     attempted_models: list[str] = []
+    timeouts = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        timeout = request.extensions["timeout"]
+        timeouts.append((timeout["read"], timeout["connect"]))
         model = json.loads(request.content)["model"]
         attempted_models.append(model)
         if model == "backup-three":
@@ -223,6 +229,7 @@ def test_runtime_silently_falls_back_in_priority_order(tmp_path: Path) -> None:
                 "base_url": "https://third.test/v1",
                 "model": "backup-three",
                 "priority": 30,
+                "timeout_seconds": 420,
             },
         ).json()
         client.post(
@@ -232,6 +239,7 @@ def test_runtime_silently_falls_back_in_priority_order(tmp_path: Path) -> None:
                 "base_url": "https://second.test/v1",
                 "model": "backup-two",
                 "priority": 20,
+                "timeout_seconds": 5,
             },
         )
         client.app.state.chat_runtime.model_client = OpenAICompatibleClient(
@@ -250,6 +258,7 @@ def test_runtime_silently_falls_back_in_priority_order(tmp_path: Path) -> None:
         ).json()
 
     assert attempted_models == ["test-model", "backup-two", "backup-three"]
+    assert timeouts == [(300, 15), (5, 5), (420, 15)]
     assert messages[-1]["provider_id"] == backup_three["id"]
     assert messages[-1]["model"] == "backup-three"
 

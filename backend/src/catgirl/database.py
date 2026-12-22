@@ -33,6 +33,7 @@ class Provider(Base):
     model: Mapped[str] = mapped_column(String(160), default="", nullable=False)
     api_key_encrypted: Mapped[str] = mapped_column(Text, default="", nullable=False)
     priority: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=300, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
@@ -238,7 +239,9 @@ class OneBotConfig(Base):
     group_messages: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     private_allowlist: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     group_allowlist: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
-    api_timeout_seconds: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
+    super_admin_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    faults_admin_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    api_timeout_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -254,6 +257,8 @@ class WeChatConfig(Base):
     group_messages: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     private_allowlist: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     group_allowlist: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    super_admin_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    faults_admin_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     api_timeout_seconds: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
 
 
@@ -434,7 +439,7 @@ class Database:
         self._migrate_prompt_block_columns()
         self._migrate_world_book_columns()
         self._migrate_conversation_columns()
-        self._migrate_onebot_config_columns()
+        self._migrate_account_config_columns()
         self._migrate_runtime_action_columns()
         self._migrate_conversation_turn_columns()
         self._migrate_plugin_installation_columns()
@@ -462,6 +467,9 @@ class Database:
             ),
             "priority": (
                 "ALTER TABLE providers ADD COLUMN priority INTEGER NOT NULL DEFAULT 0"
+            ),
+            "timeout_seconds": (
+                "ALTER TABLE providers ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT 300"
             ),
         }
         with self.engine.begin() as connection:
@@ -555,7 +563,7 @@ class Database:
                 )
             )
 
-    def _migrate_onebot_config_columns(self) -> None:
+    def _migrate_account_config_columns(self) -> None:
         columns = {column["name"] for column in inspect(self.engine).get_columns("onebot_config")}
         migrations = {
             "connection_mode": "ALTER TABLE onebot_config ADD COLUMN connection_mode VARCHAR(20) NOT NULL DEFAULT 'reverse'",
@@ -566,6 +574,19 @@ class Database:
             for column, statement in migrations.items():
                 if column not in columns:
                     connection.execute(text(statement))
+
+            for table in ("onebot_config", "wechat_config"):
+                existing = {col["name"] for col in inspect(connection).get_columns(table)}
+                if "super_admin_ids" not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN super_admin_ids JSON NOT NULL DEFAULT '[]'"))
+                if "faults_admin_only" not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN faults_admin_only BOOLEAN NOT NULL DEFAULT 0"))
+
+            if connection.scalar(text("PRAGMA user_version")) == 0:
+                connection.execute(text(
+                    "UPDATE onebot_config SET api_timeout_seconds = 60 WHERE api_timeout_seconds = 15"
+                ))
+                connection.execute(text("PRAGMA user_version = 1"))
 
     def _migrate_runtime_action_columns(self) -> None:
         columns = {column["name"] for column in inspect(self.engine).get_columns("runtime_actions")}

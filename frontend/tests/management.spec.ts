@@ -1,4 +1,22 @@
 import { expect, test } from '@playwright/test'
+import packageInfo from '../package.json' with { type: 'json' }
+
+test('announcement shows Tokibble on upgrade and keeps the earlier entry', async ({ page }) => {
+  const key = 'catgirl.console.announcement.dismissed-version'
+  await page.goto('/health')
+  await page.evaluate(key => localStorage.setItem(key, '2.0.0'), key)
+  await page.goto('/')
+  const dialog = page.getByRole('dialog', { name: '公告' })
+  const url = 'https://github.com/MoEternal/Tokibble'
+  await expect(dialog.locator('article p').first()).toHaveText('新推出AI网页反代工具《Tokibble》，可搭配《一只猫娘》使用，项目地址：' + url)
+  await expect(dialog.getByRole('link', { name: url })).toHaveAttribute('href', url)
+  await expect(dialog.getByText('2026.9.30')).toBeVisible()
+  await dialog.getByRole('button', { name: '不再弹出' }).click()
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(packageInfo.version)
+  await page.reload()
+  await expect(page.getByRole('button', { name: '公告', exact: true })).toBeVisible()
+  await expect(dialog).not.toBeVisible()
+})
 
 test('account connection defaults to QQ and saves independent WeChat settings', async ({ page }) => {
   let settings = { enabled: false, host: '127.0.0.1', port: 10086, private_messages: true, group_messages: false, private_allowlist: [] as string[], group_allowlist: [] as string[], api_timeout_seconds: 15 }
@@ -18,11 +36,13 @@ test('account connection defaults to QQ and saves independent WeChat settings', 
     const selector = page.getByRole('button', { name: /^账号类型：/ })
     await expect(selector).toHaveText('QQ')
     await expect(selector).toBeEnabled()
+    await expect(page.getByLabel('OneBot 调用超时（秒）')).toHaveValue('60')
     await expect(page.getByLabel('反向 WebSocket 监听地址')).toBeVisible()
     await selector.click()
     await page.getByRole('menuitemradio', { name: '微信（测试）', exact: true }).click()
     await expect(selector).toBeEnabled()
     await expect(page.getByLabel('WeChatFerry 主机地址')).toHaveValue(settings.host)
+    await expect(page.getByLabel('调用超时（秒）', { exact: true })).toHaveValue('15')
     await expect(page.getByLabel('反向 WebSocket 监听地址')).toHaveCount(0)
     await page.getByLabel('WeChatFerry 主机地址').fill('192.0.2.8')
     await page.getByLabel('RPC 端口', { exact: true }).fill('12000')
@@ -42,6 +62,45 @@ test('account connection defaults to QQ and saves independent WeChat settings', 
     await page.getByRole('menuitemradio', { name: '微信（测试）', exact: true }).click()
     await expect(page.getByLabel('RPC 端口', { exact: true })).toHaveValue('12000')
     await expectNoHorizontalOverflow(page)
+  }
+})
+
+test('API configuration saves only edited fields and keeps edits on switch', async ({ page, request }) => {
+  const created = await request.post('/api/providers', { data: { name: '自动保存测试' } })
+  const provider = await created.json()
+  const url = `/api/providers/${provider.id}`
+  const writes: Record<string, unknown>[] = []
+  await page.route('**' + url, async route => {
+    if (route.request().method() === 'PUT') writes.push(route.request().postDataJSON())
+    await route.fallback()
+  })
+  try {
+    await page.goto('/#/providers')
+    await page.locator('.item-row').filter({ hasText: provider.name }).click()
+    await expect(page.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
+    await page.getByLabel('Base URL').fill('https://models.test/v1')
+    await expect.poll(() => writes[0]).toEqual({ base_url: 'https://models.test/v1' })
+    await page.getByPlaceholder('留空则保持原密钥').fill('sk-autosave-test')
+    await expect.poll(() => writes[1]).toEqual({ api_key: 'sk-autosave-test' })
+    const timeout = page.getByLabel('超时等待（秒）')
+    await expect(timeout).toHaveValue('300')
+    await timeout.fill('601')
+    await expect(page.getByText('超时等待应为 5 到 600 的整数')).toBeVisible()
+    await timeout.fill('420')
+    await expect.poll(() => writes[2]).toEqual({ timeout_seconds: 420 })
+    await page.getByLabel('显示名称').fill('修改后的接口')
+    await page.getByLabel('模型名称').pressSequentially('model-1')
+    await page.locator('.item-row:not(.selected)').first().click()
+    await expect(page.getByLabel('显示名称')).not.toHaveValue('修改后的接口')
+    await expect(timeout).toHaveValue('300')
+    await page.reload()
+    await page.locator('.item-row').filter({ hasText: '修改后的接口' }).click()
+    await expect(page.getByLabel('模型名称')).toHaveValue('model-1')
+    await expect(timeout).toHaveValue('420')
+    await expect(page.getByLabel('Base URL')).toHaveValue('https://models.test/v1')
+    expect(writes.slice(2).every(body => !('api_key' in body))).toBeTruthy()
+  } finally {
+    await request.delete(url)
   }
 })
 
@@ -164,7 +223,7 @@ test('BaiBai Book starts when enabled after login and stops when disabled', asyn
   const errors: string[] = []
   page.on('pageerror', error => errors.push(String(error)))
   await page.route('https://raw.githubusercontent.com/baibai-git/ST-BaiBai-Book/**', route =>
-    route.fulfill({ json: { version: '1.2.7' } }))
+    route.fulfill({ json: { version: '1.3.7' } }))
   const plugins = await (await request.get('/api/plugins')).json()
   const original = plugins.find((item: { id: string }) => item.id === 'baibai_book')
   expect((await request.put('/api/plugins/baibai_book', { data: { enabled: false } })).ok()).toBeTruthy()
@@ -213,7 +272,7 @@ for (const width of [1440, 390]) {
     page.on('pageerror', error => errors.push(String(error)))
     await page.setViewportSize({ width, height: 900 })
     await page.route('https://raw.githubusercontent.com/baibai-git/ST-BaiBai-Book/**', route =>
-      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ version: '1.2.7' }) }))
+      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ version: '1.3.7' }) }))
     const plugins = await (await request.get('/api/plugins')).json()
     const original = plugins.find((item: { id: string }) => item.id === 'baibai_book')
     const enabled = await request.put('/api/plugins/baibai_book', { data: { enabled: true, settings: original.settings } })
@@ -230,7 +289,7 @@ for (const width of [1440, 390]) {
       expect(names.at(-1)).toBe('群聊管理')
       await page.locator('.plugin-list .plugin-row').filter({ hasText: '柏宝书' }).click()
       await expect(page.locator('.plugin-meta-strip')).toContainText('baibai-git')
-      await expect(page.locator('.plugin-meta-strip')).toContainText('1.2.7')
+      await expect(page.locator('.plugin-meta-strip')).toContainText('1.3.7')
       await expect(page.locator('.plugin-heading p')).toContainText('https://github.com/baibai-git/ST-BaiBai-Book')
       await expect(page.locator('body')).not.toContainText('私人版')
       await expectNoHorizontalOverflow(page)
@@ -241,13 +300,13 @@ for (const width of [1440, 390]) {
           await page.locator('.plugin-list .plugin-row').filter({ hasText: '柏宝书' }).click()
         }
         await page.getByRole('button', { name: '打开柏宝书', exact: true }).click()
-        await expect(page.locator('iframe[title="柏宝书"]')).toHaveAttribute('src', /\/baibai_book\/.*[?&]ver=1\.2\.7/)
+        await expect(page.locator('iframe[title="柏宝书"]')).toHaveAttribute('src', /\/baibai_book\/.*[?&]ver=1\.3\.7/)
         const book = page.frameLocator('iframe[title="柏宝书"]')
         await expect(book.getByRole('dialog', { name: '柏宝书' })).toBeVisible()
         const settingsTab = book.getByRole('button', { name: '设置', exact: true })
         if (await settingsTab.getAttribute('aria-current') !== 'page') await settingsTab.click()
         await expect(page.locator('iframe[title="柏宝书"]')).toHaveClass(/visible/)
-        await expect(book.getByText('v1.2.7', { exact: true })).toBeVisible()
+        await expect(book.getByText('v1.3.7', { exact: true })).toBeVisible()
       }
       await page.screenshot({ path: testInfo.outputPath('settings-with-cache.png'), fullPage: true })
       expect(errors).toEqual([])
@@ -258,6 +317,10 @@ for (const width of [1440, 390]) {
 }
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript(version => {
+    const key = 'catgirl.console.announcement.dismissed-version'
+    if (!localStorage.getItem(key)) localStorage.setItem(key, version)
+  }, packageInfo.version)
   await page.route('**/api/updates', route => route.fulfill({ json: {
     current_version: '1.2.0', latest_version: '1.1.0', available: false, can_update: false,
     release_url: 'https://github.com/MoEternal/A-Cat-Girl/releases/latest', status: 'idle', progress: 0, error: '',
@@ -341,7 +404,7 @@ test('update waits through server restart and reloads the new frontend', async (
 test('failed update checks leave the current version and management page usable', async ({ page }) => {
   await page.route('**/api/updates', route => route.abort('connectionrefused'))
   await page.goto('/')
-  await expect(page.locator('.app-version')).toHaveText('v1.2.0')
+  await expect(page.locator('.app-version')).toHaveText('v' + packageInfo.version)
   await expect(page.locator('.main-nav')).toBeVisible()
   await expect(page.locator('.app-version .version-link')).toHaveCount(0)
 })

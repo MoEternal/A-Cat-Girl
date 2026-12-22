@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     port: int = Field(default=8732, ge=1, le=65535)
     data_dir: Path = APPLICATION_ROOT / "data"
     log_level: str = "INFO"
-    model_timeout_seconds: float = Field(default=120.0, ge=5.0, le=600.0)
+    model_timeout_seconds: float = Field(default=300.0, ge=5.0, le=600.0)
     media_download_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
 
     @property

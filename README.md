@@ -124,6 +124,8 @@
 4. **按需启用插件** —— 《一只猫娘》已内置若干插件，按需启用或关闭。**详见以上“内置插件”。**
 5. **持续维护数据** —— 在网页中切换聊天记录、导出配置，并按需备份数据库和文件记忆。
 
+可搭配[《Token猫粮 · Tokibble》](https://github.com/MoEternal/Tokibble) 反代 AI 网页额度来使用。
+
 ## 🌐 网络搜索说明
 
 网络搜索支持独立搜索模型、SearXNG、DuckDuckGo、Google、SerpApi 和 Bing。

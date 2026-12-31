@@ -2971,6 +2971,14 @@ body {
 .auth-password-toggle:hover { color: var(--accent-light); background: rgba(var(--accent-rgb), 0.08); }
 .auth-error { min-height: 18px; margin: -2px 0 0; color: #f0a9a2; font-size: 11px; line-height: 1.5; }
 .auth-submit { width: 100%; min-height: 40px; }
+.auth-feedback { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.auth-forgot { flex: none; border: 0; padding: 0; background: transparent; color: var(--accent-light); font-size: 12px; cursor: pointer; }
+.auth-forgot:hover { text-decoration: underline; }
+.auth-reset { width: min(440px, calc(100vw - 32px)); margin: auto; padding: 24px; color: var(--text); background: var(--surface-strong); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--glass-shadow); font-size: 14px; line-height: 1.7; }
+.auth-reset::backdrop { background: rgba(0, 0, 0, 0.48); }
+.auth-reset h2 { margin: 0; font-size: 20px; }
+.auth-reset ul { padding-left: 20px; }
+.auth-reset code { color: var(--accent-light); overflow-wrap: anywhere; }
 
 .auth-state-message { display: grid; width: min(100%, 420px); justify-items: center; gap: 10px; color: var(--muted); text-align: center; }
 .auth-state-message strong { color: var(--text); font-size: 17px; }

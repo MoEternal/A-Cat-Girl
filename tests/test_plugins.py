@@ -531,6 +531,7 @@ def test_builtin_defaults_and_plugin_order_are_persisted(tmp_path: Path) -> None
             "time_awareness",
             "good_night",
             "web_search",
+            "video_browse",
             "group_chat_management",
         ]
         reply_merge = next(item for item in plugins if item["id"] == "reply_merge")
@@ -609,7 +610,7 @@ def test_builtin_discovery_preserves_existing_enabled_choices(
     with make_client(tmp_path) as client:
         manager = client.app.state.plugin_manager
         plugins = client.get("/api/plugins").json()
-        missing_ids = {"baibai_book", "group_chat_management"} if missing_new_plugins else set()
+        missing_ids = {"baibai_book", "video_browse", "group_chat_management"} if missing_new_plugins else set()
         existing_ids = [item["id"] for item in reversed(plugins) if item["id"] not in missing_ids]
         saved_enabled = {item["id"]: not item["enabled"] for item in plugins if item["id"] in existing_ids}
         saved_settings = {}
@@ -633,6 +634,7 @@ def test_builtin_discovery_preserves_existing_enabled_choices(
             if missing_new_plugins:
                 plugin_ids = [item["id"] for item in plugins]
                 assert plugin_ids.index("baibai_book") + 1 == plugin_ids.index("memory_system")
+                assert plugin_ids.index("web_search") + 1 == plugin_ids.index("video_browse")
                 assert plugin_ids[-1] == "group_chat_management"
                 assert all(not item["enabled"] for item in plugins if item["id"] in missing_ids)
 
@@ -1411,6 +1413,70 @@ def test_web_search_fetches_model_list_with_saved_key(
             "url": "https://temporary-search.test/v1/models",
             "authorization": "Bearer saved-search-key",
         }
+
+
+def test_surf_only_schedules_private_chats_and_respects_sleep(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        manager = client.app.state.plugin_manager
+        record = manager.records["video_browse"]
+        assert record.manifest.name == "网络冲浪"
+        client.portal.call(manager.configure, "video_browse", True)
+        assert ("video_browse", "surf") not in manager.tasks
+        client.portal.call(manager.configure, "video_browse", True, {"auto_browse": True})
+        assert ("video_browse", "surf") in manager.tasks
+        plugin = record.instance
+        context = plugin.context
+        for route in ("qq:1:group:2", "wechat:1:group:3", "internal:test"):
+            plugin.on_user_message(context, PluginEvent(name="on_user_message", conversation_id=route))
+            assert not plugin.check_idle(context).actions
+        route = "wechat:1:private:someone"
+        plugin.on_user_message(context, PluginEvent(name="on_user_message", conversation_id=route))
+        assert not plugin.check_idle(context).actions
+        plugin.due = 0
+        context.set_runtime_value(f"conversation:{route}:sleeping", True)
+        assert not plugin.check_idle(context).actions
+        context.set_runtime_value(f"conversation:{route}:sleeping", False)
+        action = plugin.check_idle(context).actions[0]
+        assert action.payload["conversation_id"] == route and action.payload["agent"]
+        assert not plugin.check_idle(context).actions
+        client.portal.call(manager.configure, "video_browse", False)
+        assert ("video_browse", "surf") not in manager.tasks
+        reply = client.portal.call(client.app.state.chat_runtime.generate_from_action, "video_browse", action.payload)
+        assert reply.consumed and not reply.outbound_actions
+
+
+def test_surf_limits_watch_targets_to_user_video_links(tmp_path: Path, monkeypatch) -> None:
+    with make_client(tmp_path) as client:
+        manager = client.app.state.plugin_manager
+        client.portal.call(manager.configure, "video_browse", True)
+        plugin = manager.records["video_browse"].instance
+        module = sys.modules[plugin.__class__.__module__]
+        event = PluginEvent(name="before_prompt_compile", metadata={"source": "runtime"}, text=(
+            "看 https://www.bilibili.com/video/BV1234567890/?p=2&track=abc "
+            "https://www.douyin.com/video/1234567890123456789?foo=bar https://v.douyin.com/abcd/ "
+        ))
+        agent = manager.create_agent("video_browse", event)
+        assert list(agent.candidates.values()) == [
+            "https://www.bilibili.com/video/BV1234567890/?p=2",
+            "https://www.douyin.com/video/1234567890123456789",
+            "https://v.douyin.com/abcd/",
+        ]
+        assert module._canonical("https://b23.tv/ab123", short=True) == "https://b23.tv/ab123"
+        for url in ["file:///video/BV1234567890", "https://b23.tv.evil.test/x", "https://localhost/video/BV1234567890"]:
+            assert not module._canonical(url, short=True)
+        calls = []
+
+        def failed_watch(platform, query, urls):
+            calls.append(urls)
+            return [None] * len(urls)
+
+        monkeypatch.setattr(module, "_browse", failed_watch)
+        for ids in ([True], [0], [1, 2, 3, 4], ["https://example.org/"]):
+            assert not client.portal.call(agent.step, {"watch": ids}).images
+        assert not calls
+        observation = client.portal.call(agent.step, {"watch": [1, 2, 2]})
+        assert calls == [[agent.candidates[1], agent.candidates[2]]]
+        assert not observation.images and "未能读取" in observation.text
 
 
 def test_web_search_parses_supported_html_engines(tmp_path: Path) -> None:

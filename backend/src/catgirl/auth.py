@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import base64
+import getpass
 import hashlib
 import hmac
 import secrets
+import warnings
 from datetime import timedelta
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 from .database import AdminAccount, AdminSession, Database, utcnow
@@ -229,3 +233,52 @@ def logout(request: Request) -> Response:
         samesite="strict",
     )
     return response
+
+
+def reset_password(path: Path) -> int:
+    if not path.is_file():
+        print(f"找不到数据库 {path.resolve()}，请确认数据目录和程序是否已初始化。")
+        return 1
+    database = Database(path)
+    try:
+        with database.session_factory.begin() as session:
+            account = session.get(AdminAccount, 1)
+            if account is None:
+                print("尚未创建管理员账号，请启动一只猫娘并在管理页面创建账号。")
+                return 1
+            print(f"一只猫娘 · 重置管理员密码（{path.resolve()}）")
+            name = input(f"新用户名（回车保留 {account.username}）：").strip()
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                password = getpass.getpass("新密码（8–256 个字符，输入时不显示）：")
+                if password != getpass.getpass("再次输入新密码："):
+                    print("两次输入的密码不一致，未修改账号。")
+                    return 1
+            credentials = Credentials(username=name or account.username, password=password)
+            salt = secrets.token_bytes(16)
+            account.username = credentials.username
+            account.password_salt = _encode(salt)
+            account.password_hash = _encode(_password_hash(credentials.password, salt))
+            session.execute(delete(AdminSession))
+    except ValidationError:
+        print("用户名需为 1–80 个字符，密码需为 8–256 个字符，未修改账号。")
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("已取消重置。")
+        return 1
+    except (getpass.GetPassWarning, OSError):
+        print("无法安全读取输入，请在本机交互式终端运行。")
+        return 1
+    except SQLAlchemyError:
+        print("无法读写管理员账号，请检查数据库和文件权限。")
+        return 1
+    finally:
+        database.engine.dispose()
+    print(f"密码重置成功，所有旧登录已失效。请使用用户名 {credentials.username} 和新密码登录。")
+    return 0
+
+
+if __name__ == "__main__":
+    from .config import get_settings
+
+    raise SystemExit(reset_password(get_settings().database_path))

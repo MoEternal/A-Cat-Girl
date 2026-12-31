@@ -25,6 +25,7 @@ const username = ref('')
 const password = ref('')
 const confirmation = ref('')
 const passwordVisible = ref(false)
+const resetGuide = ref<HTMLDialogElement | null>(null)
 const busy = ref(false)
 const error = ref('')
 const heading = computed(() => (props.setupRequired ? '创建管理员账号' : '登录管理控制台'))
@@ -122,12 +123,26 @@ async function submit() {
           </span>
         </label>
 
-        <p class="auth-error" role="alert" aria-live="polite">{{ error }}</p>
+        <div class="auth-feedback">
+          <p class="auth-error" role="alert" aria-live="polite">{{ error }}</p>
+          <button v-if="!setupRequired" type="button" class="auth-forgot" aria-haspopup="dialog" @click="resetGuide?.showModal()">忘记密码？</button>
+        </div>
         <button class="button primary auth-submit" type="submit" :disabled="busy">
           <ShieldCheck v-if="setupRequired" :size="16" /><LogIn v-else :size="16" />
           {{ busy ? '请稍候' : (setupRequired ? '创建并进入' : '登录') }}
         </button>
       </form>
     </section>
+    <dialog v-if="!setupRequired" ref="resetGuide" class="auth-reset" aria-labelledby="reset-heading">
+      <h2 id="reset-heading">重置管理员密码</h2>
+      <p>请在运行一只猫娘的电脑上关闭程序或停止服务，打开程序所在目录。没有服务器权限时，请联系管理员。</p>
+      <ul>
+        <li>Windows 下双击 <code>重置密码.bat</code></li>
+        <li>Linux 下在终端执行 <code>./reset-password.sh</code></li>
+      </ul>
+      <p>输入新用户名或按回车保留原名，再输入两次新密码（8–256 个字符）。输入密码时屏幕不会显示字符。</p>
+      <p>重启程序后，请用新密码登录。所有旧登录都会失效，聊天记录和配置保留。</p>
+      <form method="dialog"><button class="button primary auth-submit" autofocus>知道了</button></form>
+    </dialog>
   </main>
 </template>

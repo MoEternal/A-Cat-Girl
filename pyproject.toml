@@ -1,6 +1,6 @@
 [project]
 name = "catgirl"
-version = "2.1.1"
+version = "2.2.0"
 description = "AI interaction management platform"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.115,<1",
     "httpx>=0.28,<1",
     "pillow>=11,<13",
+    "playwright>=1.50,<2",
     "pydantic-settings>=2.7,<3",
     "pynng>=0.8,<1",
     "regex>=2026.7,<2027",

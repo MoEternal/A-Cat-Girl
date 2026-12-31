@@ -18,6 +18,7 @@ datas += collect_data_files("tiktoken")
 hiddenimports = [
     "catgirl.plugins.file_memory",
     "html.parser",
+    "playwright.sync_api",
     "webview.platforms.edgechromium",
     "webview.platforms.winforms",
     *collect_submodules("tiktoken"),
@@ -33,7 +34,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "playwright", "tkinter"],
+    excludes=["pytest", "tkinter"],
     noarchive=False,
     optimize=1,
 )

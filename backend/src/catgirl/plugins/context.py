@@ -2,16 +2,25 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from ..media import DATA_IMAGE_PATTERN, MediaValidationError, ensure_history_content_safe
+from ..media import DATA_IMAGE_PATTERN, MediaValidationError, NormalizedImage, ensure_history_content_safe
 
 if TYPE_CHECKING:
     from .manager import PluginManager
 
 
 MAX_PLUGIN_STATE_STRING = 4 * 1024 * 1024
+
+
+@dataclass
+class AgentObservation:
+    """A tool result kept only for the current model turn."""
+
+    text: str
+    images: list[NormalizedImage] = field(default_factory=list)
 
 
 def sanitize_plugin_data(value: Any) -> Any:

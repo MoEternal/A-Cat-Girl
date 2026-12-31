@@ -40,6 +40,7 @@ class NormalizedImage:
     height: int
     original_bytes: int
     transformed: bool
+    gif_grid: bool = False
 
     @property
     def base64_data(self) -> str:
@@ -149,9 +150,22 @@ def normalize_image_bytes(
             width, height = opened.size
             if width * height > MAX_SOURCE_PIXELS:
                 raise MediaValidationError("Image pixel count exceeds the source safety limit")
-            opened.seek(0)
-            image = ImageOps.exif_transpose(opened).copy()
-    except (UnidentifiedImageError, OSError) as exc:
+            gif_grid = opened.format == "GIF" and opened.is_animated
+            if gif_grid:
+                count = opened.n_frames
+                if width * height * count > 9 * MAX_SOURCE_PIXELS:
+                    raise MediaValidationError("GIF exceeds the decoded pixel limit")
+                scale = min(1.0, 640 / max(width, height))
+                w, h = max(1, round(width * scale)), max(1, round(height * scale))
+                image = Image.new("RGBA", (3 * w, 3 * h))
+                for i in range(9):
+                    opened.seek(round(i * (count - 1) / 8))
+                    frame = opened.convert("RGBA")
+                    frame.thumbnail((w, h), Image.Resampling.LANCZOS)
+                    image.paste(frame, (i % 3 * w, i // 3 * h))
+            else:
+                image = ImageOps.exif_transpose(opened).copy()
+    except (UnidentifiedImageError, OSError, EOFError) as exc:
         raise MediaValidationError("Image bytes could not be decoded") from exc
 
     image, resized = _resize_to_limits(image)
@@ -165,7 +179,7 @@ def normalize_image_bytes(
         transformed = True
         if len(normalized) <= max_bytes:
             return NormalizedImage(
-                normalized, mime_type, image.width, image.height, len(data), transformed
+                normalized, mime_type, image.width, image.height, len(data), transformed, gif_grid
             )
 
     if not transformed and len(data) <= max_bytes:
@@ -175,7 +189,7 @@ def normalize_image_bytes(
         normalized = _encode_jpeg(image, quality)
         if len(normalized) <= max_bytes:
             return NormalizedImage(
-                normalized, "image/jpeg", image.width, image.height, len(data), True
+                normalized, "image/jpeg", image.width, image.height, len(data), True, gif_grid
             )
 
     working = image
@@ -185,7 +199,7 @@ def normalize_image_bytes(
         normalized = _encode_jpeg(working, 75)
         if len(normalized) <= max_bytes:
             return NormalizedImage(
-                normalized, "image/jpeg", working.width, working.height, len(data), True
+                normalized, "image/jpeg", working.width, working.height, len(data), True, gif_grid
             )
 
     raise MediaValidationError("Image could not be normalized below the request byte limit")
@@ -203,6 +217,9 @@ def build_multimodal_user_content(text: str, images: list[NormalizedImage]) -> l
             f"A message may contain at most {MAX_IMAGES_PER_MESSAGE} images"
         )
     parts = [build_openai_image_part(image) for image in images]
+    grids = [f"图片{i}" for i, image in enumerate(images, 1) if image.gif_grid]
+    if grids:
+        text = f"（{'、'.join(grids)}为 GIF 动图九宫格，按从左到右、从上到下的时间顺序阅读。）\n{text}".strip()
     parts.append({"type": "text", "text": text or "（图片）"})
     return parts
 

@@ -1,0 +1,33 @@
+{
+  "id": "video_browse",
+  "name": "网络冲浪",
+  "version": "1.0.0",
+  "description": "让角色按指令或定时浏览 B 站、抖音，结合九宫格画面和公开评论理解视频，遇到感兴趣的内容可私聊分享。Windows 使用系统 Microsoft Edge，Linux 需安装 Playwright Chromium。请开启预设的「发送图片」并使用支持识图的模型。",
+  "entrypoint": "plugin.py",
+  "author": "MoEternal",
+  "min_app_version": "2.2.0",
+  "default_enabled": false,
+  "permissions": ["prompt.inject", "model.generate.selected_provider", "message.send.text", "scheduler.interval", "network.http"],
+  "hooks": ["on_startup", "on_shutdown", "on_user_message", "before_prompt_compile"],
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "auto_browse": {
+        "type": "boolean", "title": "自动冲浪", "default": false,
+        "description": "开启后从下一条 QQ 或微信私聊开始计时，随机浏览公开视频。仅向最近的私聊对象分享，休眠时暂停。关闭后仍可发视频链接或让角色搜索视频。"
+      },
+      "platform": {
+        "type": "string", "title": "自动浏览平台", "default": "随机",
+        "enum": ["随机", "B 站", "抖音"], "description": "仅影响自动冲浪。按指令浏览时可指定任一平台。"
+      },
+      "min_minutes": {
+        "type": "integer", "title": "最短间隔（分钟）", "default": 60, "minimum": 1, "maximum": 1440,
+        "description": "私聊后或上次浏览后，至少等这么久再自动浏览。"
+      },
+      "max_minutes": {
+        "type": "integer", "title": "最长间隔（分钟）", "default": 180, "minimum": 1, "maximum": 1440,
+        "description": "在最短和最长间隔之间随机安排下一次浏览，浏览后由角色决定是否分享。"
+      }
+    }
+  }
+}

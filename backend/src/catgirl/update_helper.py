@@ -55,6 +55,7 @@ def program_files(payload: Path, edition: str) -> list[Path]:
     if edition != "windows-x64":
         files = {"VERSION.txt", "README.md", "THIRD_PARTY_NOTICES.md", "pyproject.toml", "uv.lock",
                  "启动一只猫娘.cmd", "WEB-SERVER-README.txt", "start.sh", "README-LINUX.txt", ".env.example"}
+    files.add("reset-password.sh" if edition == "linux" else "重置密码.bat")
     result = []
     for source in sorted(payload.rglob("*")):
         if not source.is_file():

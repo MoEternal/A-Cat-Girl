@@ -85,6 +85,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $builtApp 'A Cat Girl.exe'))) {
 }
 Move-Item -LiteralPath $builtApp -Destination $stagingDir
 New-Item -ItemType Directory -Force -Path (Join-Path $stagingDir 'data'), (Join-Path $stagingDir 'logs'), (Join-Path $stagingDir 'backups') | Out-Null
+Copy-Item -Path (Join-Path $projectRoot 'deploy\windows\*.bat') -Destination $stagingDir
 Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy\windows\WEBVIEW-README.txt') -Destination $stagingDir
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $stagingDir
 if (Test-Path -LiteralPath (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md')) {

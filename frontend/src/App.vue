@@ -36,6 +36,8 @@ const modeStorageKey = 'catgirl.console.theme-mode.v1'
 const transparencyStorageKey = 'catgirl.console.transparency.v1'
 const transparency = ref(60)
 const backgroundStorageKey = 'catgirl.console.background.v1'
+const lowPowerStorageKey = 'catgirl.console.low-power.v1'
+const lowPower = ref(false)
 const background = ref('')
 const backgroundBusy = ref(false)
 const backgroundError = ref('')
@@ -97,6 +99,7 @@ const navigation = [
 onMounted(async () => {
   try {
     const savedBackground = localStorage.getItem(backgroundStorageKey)
+    lowPower.value = localStorage.getItem(lowPowerStorageKey) === 'true'
     if (savedBackground?.startsWith('data:image/')) background.value = savedBackground
     lightMode.value = localStorage.getItem(modeStorageKey) === 'light'
     const storedTransparency = localStorage.getItem(transparencyStorageKey)
@@ -251,6 +254,15 @@ async function chooseBackground(event: Event) {
   }
 }
 
+function saveLowPower() {
+  try {
+    localStorage.setItem(lowPowerStorageKey, String(lowPower.value))
+    backgroundError.value = ''
+  } catch {
+    backgroundError.value = '低性能模式已切换，但未能保存设置。'
+  }
+}
+
 function resetBackground() {
   try {
     localStorage.removeItem(backgroundStorageKey)
@@ -276,7 +288,7 @@ function setThemeStage(value: number) {
 </script>
 
 <template>
-  <div :class="['ambient-background', { custom: background }]" :style="background ? { backgroundImage: `url(${background})` } : undefined" aria-hidden="true" />
+  <div :class="['ambient-background', { custom: background, 'low-power': lowPower }]" :style="background ? { backgroundImage: `url(${background})` } : undefined" aria-hidden="true" />
   <main v-if="authLoading || authLoadError" class="auth-screen auth-state-screen">
     <div v-if="authLoadError" class="auth-state-message">
       <strong>无法连接管理服务</strong>
@@ -348,6 +360,11 @@ function setThemeStage(value: number) {
             <input ref="backgroundInput" type="file" accept="image/*" aria-label="选择背景图片" hidden @change="chooseBackground" />
             <button class="button secondary" type="button" :disabled="backgroundBusy" @click="backgroundInput?.click()"><ImagePlus :size="16" />{{ backgroundBusy ? '正在处理图片…' : background ? '更换图片' : '选择图片' }}</button>
             <button class="button secondary" type="button" :disabled="!background || backgroundBusy" @click="resetBackground">恢复极光背景</button>
+            <label class="toggle-field">
+              <input v-model="lowPower" type="checkbox" aria-label="低性能模式" @change="saveLowPower" />
+              <span class="toggle-control" />
+              <span><strong>低性能模式</strong><small>暂停极光动画，关闭毛玻璃模糊</small></span>
+            </label>
             <p v-if="backgroundError" class="background-error" role="alert">{{ backgroundError }}</p>
           </div>
           <label class="theme-stage-control transparency-control" :title="`玻璃透明度：${transparency}%`">
@@ -418,3 +435,11 @@ function setThemeStage(value: number) {
     <p class="announcement-feedback" style="text-align: center; margin-bottom: 0">任何问题、建议和兼容性反馈可以提交至 <a href="https://github.com/MoEternal/A-Cat-Girl/issues" target="_blank" rel="noopener noreferrer">Issues</a> 或在 Discord @楼主</p>
   </dialog>
 </template>
+
+<style>
+.ambient-background.low-power::before, .ambient-background.low-power::after { animation: none; }
+#app:has(> .low-power) { --glass-filter: none; --glass-bg-strong: var(--surface-strong); }
+#app:has(> .low-power) :is(.background-popover, .account-platform-menu, .baibai-host-backdrop),
+#app:has(> .low-power) .announcement-dialog::backdrop { backdrop-filter: none; }
+.background-popover .toggle-field:focus-within { outline: 2px solid var(--accent); }
+</style>

@@ -71,6 +71,7 @@ $deployTarget = Join-Path $stagingDir 'deploy'
 New-Item -ItemType Directory -Force -Path $deployTarget | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy\linux') -Destination $deployTarget -Recurse
 Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy\linux\start.sh') -Destination $stagingDir
+Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy\linux\reset-password.sh') -Destination $stagingDir
 Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy\linux\README-LINUX.txt') -Destination $stagingDir
 Set-Content -LiteralPath (Join-Path $stagingDir 'VERSION.txt') -Value $version -Encoding ASCII
 foreach ($file in @('pyproject.toml', 'uv.lock', 'README.md', '.env.example', 'THIRD_PARTY_NOTICES.md')) {

@@ -57,6 +57,7 @@ BUILT_IN_DEFAULT_ORDER = (
     "time_awareness",
     "good_night",
     "web_search",
+    "video_browse",
     "group_chat_management",
 )
 BUILT_IN_DEFAULT_ENABLED = {
@@ -70,6 +71,7 @@ BUILT_IN_DEFAULT_ENABLED = {
     "proactive_reply": False,
     "sticker_reply": False,
     "web_search": False,
+    "video_browse": False,
 }
 BUILT_IN_LEGACY_SETTINGS = {
     "sticker_reply": {
@@ -246,6 +248,7 @@ class PluginManager:
         self.intent_sink = intent_sink
         self.analysis_sink = analysis_sink
         self.context_generation_sink = context_generation_sink
+        self.agent_generation_sink: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None
         self.records: dict[str, PluginRecord] = {}
         self.tasks: dict[tuple[str, str], asyncio.Task] = {}
         self.runtime_values: dict[str, Any] = {}
@@ -423,6 +426,10 @@ class PluginManager:
                     ordered_rows.remove(group)
                     ordered_rows.append(group)
                 group.default_profile_version = "20260906-order"
+            if "video_browse" in new_plugin_ids and "web_search" in discovered:
+                surf = rows["video_browse"]
+                ordered_rows.remove(surf)
+                ordered_rows.insert(ordered_rows.index(rows["web_search"]) + 1, surf)
             for position, row in enumerate(ordered_rows, 1):
                 row.position = position
             for plugin_id in BUILT_IN_DEFAULT_ENABLED:
@@ -808,6 +815,15 @@ class PluginManager:
             except Exception:
                 LOGGER.exception("插件 %s 恢复文件状态快照失败", plugin_id)
 
+    def create_agent(self, plugin_id: str, event: PluginEvent):
+        record = self.records.get(plugin_id)
+        if not record or not record.loaded or not self._installation(plugin_id).enabled:
+            return None
+        if "model.generate.selected_provider" not in record.manifest.permissions:
+            raise PluginError("插件没有声明当前供应商生成权限")
+        context = PluginContext(self, plugin_id, record.path, turn_id=event.metadata.get("turn_id"))
+        return record.instance.create_agent(context, event)
+
     async def generate_text(
         self,
         plugin_id: str,
@@ -1178,7 +1194,13 @@ class PluginManager:
                         value = await value
                     result = self._normalize_result(value)
                     for action in result.actions:
-                        await self._emit(plugin_id, action)
+                        # Run long, cancellable browsing in this timer, leaving outbound delivery free.
+                        if action.kind == "request_generation" and action.payload.get("agent") is True:
+                            if self.agent_generation_sink is None:
+                                raise PluginError("Agent 生成处理器尚未就绪")
+                            await self.agent_generation_sink(plugin_id, sanitize_plugin_data(action.payload))
+                        else:
+                            await self._emit(plugin_id, action)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

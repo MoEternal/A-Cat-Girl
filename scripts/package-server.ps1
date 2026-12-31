@@ -76,6 +76,7 @@ $launchEntry = Get-ChildItem -LiteralPath (Join-Path $projectRoot 'deploy\window
 }
 if (@($launchEntry).Count -ne 1) { throw 'Expected exactly one Windows server launch entry.' }
 Copy-Item -LiteralPath $launchEntry.FullName -Destination $stagingDir
+Copy-Item -Path (Join-Path $projectRoot 'deploy\windows\*.bat') -Destination $stagingDir
 Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy\windows\WEB-SERVER-README.txt') -Destination $stagingDir
 Set-Content -LiteralPath (Join-Path $stagingDir 'VERSION.txt') -Value $version -Encoding ASCII
 
